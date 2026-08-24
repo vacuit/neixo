@@ -454,6 +454,7 @@ class LastWord(commands.Cog):
             "idx": 0,
             "letter": letter.lower(),
             "used": set(),
+            "last_word": None,
             "board_msg": None,
             "timer_task": None,
             "timer": view.timer if view else 30,
@@ -467,7 +468,7 @@ class LastWord(commands.Cog):
         }
         g = self._games[channel_id]
         g["current"] = g["order"][0]
-        await ch.send(f"Game starting! First up: **{g['current'].name}** — word starting with **{letter.upper()}**")
+        await ch.send(f"Game starting! First up: {g['current'].user.mention} — **{letter.upper()}**")
         await self._update_board(channel_id)
         self._reset_timer(channel_id)
 
@@ -614,22 +615,22 @@ class LastWord(commands.Cog):
         ch = self.bot.get_channel(channel_id)
         if not ch:
             return
-        # build board text — minimal, clean
-        players_line = "  ".join(f"{p.name} {_lives_str(p.lifes, g['total_lives'])}" for p in g["order"].values())
-        timer_line = f"Letter: **{g['letter'].upper()}**  ·  Timer: **{g['timer'] // 2 if len(g['order']) == 2 else g['timer']}s**"
         cur = g["current"]
-        content = f"{timer_line}\n{players_line}\n—\n**{cur.name}** your turn."
-        # try edit existing board, else send new
+        last = g.get("last_word")
+        if last:
+            content = f"{cur.user.mention} — \"{last}\" → **{g['letter'].upper()}**"
+        else:
+            content = f"{cur.user.mention} — start with **{g['letter'].upper()}**"
+        # delete old board and send fresh — keeps it at bottom, no edit spam
         try:
             if g.get("board_msg"):
-                await g["board_msg"].edit(content=content)
-            else:
-                g["board_msg"] = await ch.send(content)
+                try:
+                    await g["board_msg"].delete()
+                except Exception:
+                    pass
+            g["board_msg"] = await ch.send(content)
         except Exception:
-            try:
-                g["board_msg"] = await ch.send(content)
-            except Exception:
-                pass
+            pass
 
     # ── commands ──
 
@@ -694,6 +695,11 @@ class LastWord(commands.Cog):
                 return
         if g.get("timer_task"):
             g["timer_task"].cancel()
+        try:
+            if g.get("board_msg"):
+                await g["board_msg"].delete()
+        except Exception:
+            pass
         self._games.pop(ctx.channel.id, None)
         await ctx.send("Game stopped.")
 
@@ -777,12 +783,11 @@ class LastWord(commands.Cog):
                 pass
             clean = _clean_word(content)
             g["used"].add(clean)
-            # track longest
+            g["last_word"] = clean
             if len(clean) > len(g.get("longest_word", "")):
                 g["longest_word"] = clean
             g["clean_streak"] = g.get("clean_streak", 0) + 1
             g["best_streak"] = max(g.get("best_streak", 0), g["clean_streak"])
-            # next letter = last letter of the played word
             g["letter"] = clean[-1]
             self._next_player(message.channel.id)
             await self._update_board(message.channel.id)
@@ -792,17 +797,13 @@ class LastWord(commands.Cog):
                 await message.add_reaction("✗")
             except Exception:
                 pass
-            # penalty
             g["clean_streak"] = 0
             is_elim = await g["current"].add_penalty(message.channel)
             if is_elim:
                 await self._eliminate(message.channel.id, g["current"], message.channel)
                 if message.channel.id not in self._games:
                     return
-            # stay on same player's turn (unless eliminated, _eliminate already advanced)
             if message.channel.id in self._games:
-                # if not eliminated, same player retries
-                await message.channel.send(f"Still **{g['current'].name}**'s turn — **{g['letter'].upper()}** · {reason}")
                 await self._update_board(message.channel.id)
                 self._reset_timer(message.channel.id)
 

@@ -3,7 +3,6 @@ cogs/lastword.py — Last Word chain game
 """
 
 import asyncio
-import io
 import logging
 import random
 import re
@@ -528,8 +527,16 @@ class LastWord(commands.Cog):
                 self._save_stats(g)
             else:
                 await _safe_send(ch, "Game over — no one remains.")
-            if g.get("timer_task"):
-                g["timer_task"].cancel()
+            task = g.get("timer_task")
+            if task and task is not asyncio.current_task():
+                task.cancel()
+            g["timer_task"] = None
+            bm = g.get("board_msg")
+            if bm:
+                try:
+                    await bm.delete()
+                except Exception:
+                    pass
             self._games.pop(channel_id, None)
             return
         g["order"] = {i: p for i, p in enumerate(g["players"])}
@@ -746,8 +753,9 @@ class LastWord(commands.Cog):
             g = self._games.get(message.channel.id)
             if not g:
                 return
-            await message.channel.send(
-                f"{g['current'].user.mention} passed ({g['current'].passes} left)."
+            await _safe_send(
+                message.channel,
+                f"{g['current'].user.mention} passed ({g['current'].passes} left).",
             )
             self._next_player(message.channel.id)
             await self._update_board(message.channel.id)

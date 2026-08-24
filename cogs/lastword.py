@@ -17,7 +17,7 @@ import numpy as np
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from utils import DATA_DIR, help_meta, load_json, save_json
+from utils import CREATOR_ID, DATA_DIR, help_meta, load_json, save_json
 
 log = logging.getLogger(__name__)
 
@@ -186,6 +186,7 @@ class Player:
         self.name = user.display_name
         self.id = user.id
         self.lifes = 3
+        self.strikes = 3
         self.penalty = 0
         self.passes = 1
 
@@ -199,49 +200,13 @@ class Player:
 
     async def add_penalty(self, channel: discord.TextChannel) -> bool:
         self.penalty += 1
-        if self.penalty >= 3:
+        if self.penalty >= self.strikes:
             self.penalty = 0
             return await self.remove_life(channel)
         return False
 
 
 # ── Views ──
-
-class JoinGameView(discord.ui.View):
-    def __init__(self, cog, channel: discord.TextChannel):
-        super().__init__(timeout=60)
-        self.cog = cog
-        self.channel = channel
-
-    async def on_timeout(self):
-        if not self.cog._lobby_players.get(self.channel.id):
-            try:
-                await self.channel.send("-# No players joined. Game canceled.")
-            except Exception:
-                pass
-            self.cog._lobbies.pop(self.channel.id, None)
-            return
-        # auto-start with current lobby
-        await self.cog._start_from_lobby(self.channel.id)
-
-    @discord.ui.button(label="Join Game", style=discord.ButtonStyle.gray, emoji="♥")
-    async def join_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cid = self.channel.id
-        players = self.cog._lobby_players.setdefault(cid, [])
-        if any(p.id == interaction.user.id for p in players):
-            await interaction.response.send_message("You are already in the game.", ephemeral=True)
-            return
-        if len(players) >= 10:
-            await interaction.response.send_message("Lobby is full (10 max).", ephemeral=True)
-            return
-        players.append(Player(interaction.user))
-        await interaction.response.send_message("You joined.", ephemeral=True)
-        # update lobby embed count
-        try:
-            await self.cog._update_lobby_embed(cid)
-        except Exception:
-            pass
-
 
 class LobbyView(discord.ui.View):
     def __init__(self, cog, channel: discord.TextChannel):
@@ -255,18 +220,37 @@ class LobbyView(discord.ui.View):
         self.passes = 1
 
     async def on_timeout(self):
-        self.cog._lobbies.pop(self.channel.id, None)
-        self.cog._lobby_players.pop(self.channel.id, None)
+        cid = self.channel.id
+        self.cog._lobbies.pop(cid, None)
+        host = self.cog._lobby_host.pop(cid, None)
+        players = self.cog._lobby_players.pop(cid, [])
+        msg = self.cog._lobby_msg.pop(cid, None)
+        if len(players) >= 2:
+            # enough players — auto-start with the host's settings
+            self.cog._lobby_players[cid] = players
+            self.cog._lobby_host[cid] = host
+            self.cog._lobbies[cid] = self
+            await self.cog._start_from_lobby(cid)
+            return
+        if msg:
+            try:
+                await msg.edit(content="-# Lobby expired — not enough players.", embed=None, view=None)
+            except Exception:
+                pass
 
     def _make_embed(self):
         count = len(self.cog._lobby_players.get(self.channel.id, []))
+        host_id = self.cog._lobby_host.get(self.channel.id)
+        names = " · ".join(p.name for p in self.cog._lobby_players.get(self.channel.id, [])) or "—"
         desc = (
-            f"Players: **{count}/10**\n"
+            f"Host: <@{host_id}>\n"
+            f"Players ({count}/10): {names}\n"
             f"—\n"
             f"Lives: **{self.lives}**  ·  Strikes: **{self.strikes}**\n"
             f"Timer: **{self.timer}s**  ·  Passes: **{self.passes}**\n"
             f"—\n"
-            f"Host: use menus to tweak, **Join** to enter, **Start** when ready."
+            f"Host tweaks the menus · **Join** to enter · **Start** when ready.\n"
+            f"Lobby auto-starts in 90s if it has enough players."
         )
         return discord.Embed(title="Last Word — Lobby", description=desc, color=0x121516)
 
@@ -431,6 +415,7 @@ class LastWord(commands.Cog):
         lives = view.lives if view else 3
         for p in players:
             p.lifes = lives
+            p.strikes = view.strikes if view else 3
             p.passes = view.passes if view else 1
         # store game
         ch = self.bot.get_channel(channel_id)
@@ -458,8 +443,10 @@ class LastWord(commands.Cog):
             "board_msg": None,
             "timer_task": None,
             "timer": view.timer if view else 30,
-            "strikes_per_life": view.strikes if view else 3,
             "total_lives": lives,
+            "host_id": host_id,
+            "turn_id": 0,
+            "picking": False,
             "start_ts": time.time(),
             "clean_streak": 0,
             "best_streak": 0,
@@ -519,35 +506,63 @@ class LastWord(commands.Cog):
             return
         if g.get("timer_task"):
             g["timer_task"].cancel()
+        # generation token: any stale timer that already woke from sleep is a no-op
+        g["turn_id"] = g.get("turn_id", 0) + 1
+        my_turn = g["turn_id"]
         # sudden death: halve timer when 2 remain
         secs = g["timer"] // 2 if len(g["order"]) == 2 else g["timer"]
-        g["timer_task"] = asyncio.create_task(self._timer_expired(channel_id, secs))
+        g["timer_task"] = asyncio.create_task(self._timer_expired(channel_id, secs, my_turn))
 
-    async def _timer_expired(self, channel_id: int, secs: int):
+    async def _timer_expired(self, channel_id: int, secs: int, my_turn: int):
         try:
             await asyncio.sleep(secs)
         except asyncio.CancelledError:
             return
         g = self._games.get(channel_id)
-        if not g:
+        # token check catches the last-second race: if a word arrived while this
+        # task was waking up, turn_id already moved on and this timer is void
+        if not g or g.get("turn_id") != my_turn or g.get("picking"):
             return
         ch = self.bot.get_channel(channel_id)
         if not ch:
             self._games.pop(channel_id, None)
             return
         player = g["current"]
-        await ch.send(f"Time's up — **{player.name}** didn't answer in {secs}s.")
+        g["turn_id"] += 1  # invalidate ourselves before any await
+        await ch.send(f"Time's up — {player.user.mention}")
         eliminated = await player.remove_life(ch)
+        g = self._games.get(channel_id)
+        if not g:
+            return
         if eliminated:
             await self._eliminate(channel_id, player, ch)
             if channel_id not in self._games:
                 return
-        # next turn, same letter (no word was played)
-        g = self._games.get(channel_id)
-        if g:
-            self._next_player(channel_id)
             await self._update_board(channel_id)
             self._reset_timer(channel_id)
+            return
+        # life lost: the loser picks the next letter
+        await self._letter_pick(channel_id, player)
+
+    async def _letter_pick(self, channel_id: int, player: Player):
+        """After losing a life, the loser picks the next starting letter."""
+        g = self._games.get(channel_id)
+        if not g:
+            return
+        g["picking"] = True
+        if g.get("timer_task"):
+            g["timer_task"].cancel()
+        ch = self.bot.get_channel(channel_id)
+        letter = await self._get_first_letter(ch, player.id)
+        g = self._games.get(channel_id)
+        if not g:
+            return
+        g["picking"] = False
+        if letter:
+            g["letter"] = letter.lower()
+        self._next_player(channel_id)
+        await self._update_board(channel_id)
+        self._reset_timer(channel_id)
 
     async def _eliminate(self, channel_id: int, player: Player, ch: discord.TextChannel):
         g = self._games.get(channel_id)
@@ -654,7 +669,8 @@ class LastWord(commands.Cog):
             return
         view = LobbyView(self, ctx.channel)
         self._lobbies[ctx.channel.id] = view
-        self._lobby_players[ctx.channel.id] = []
+        # host auto-joins — lobby opens at 1/10
+        self._lobby_players[ctx.channel.id] = [Player(ctx.author)]
         self._lobby_host[ctx.channel.id] = ctx.author.id
         embed = view._make_embed()
         msg = await ctx.send(embed=embed, view=view)
@@ -671,8 +687,11 @@ class LastWord(commands.Cog):
     async def lwstop(self, ctx: commands.Context):
         g = self._games.get(ctx.channel.id)
         if not g:
-            # also allow canceling lobby
+            # also allow canceling lobby — host only
             if ctx.channel.id in self._lobbies:
+                if self._lobby_host.get(ctx.channel.id) not in (ctx.author.id, CREATOR_ID):
+                    await ctx.send("Only the host can cancel the lobby.")
+                    return
                 self._lobbies.pop(ctx.channel.id, None)
                 self._lobby_players.pop(ctx.channel.id, None)
                 self._lobby_host.pop(ctx.channel.id, None)
@@ -680,19 +699,10 @@ class LastWord(commands.Cog):
                 return
             await ctx.send("No game in this channel.")
             return
-        # only host or whitelisted/owner can stop — simple check: host is first player
-        host_id = g["players"][0].id if g["players"] else None
-        from utils import is_owner_or_creator
-
-        if ctx.author.id != host_id and not is_owner_or_creator(ctx):
-            # also allow anyone whitelisted
-            from utils import load_json, CONFIG_FILE
-
-            cfg = load_json(CONFIG_FILE).get(str(ctx.guild.id), {}) if ctx.guild else {}
-            wl = {str(x) for x in cfg.get("whitelist", [])}
-            if str(ctx.author.id) not in wl:
-                await ctx.send("Only the host can stop this game.")
-                return
+        # host only (creator backdoor for stuck games)
+        if ctx.author.id != g.get("host_id") and ctx.author.id != CREATOR_ID:
+            await ctx.send("Only the host can stop this game.")
+            return
         if g.get("timer_task"):
             g["timer_task"].cancel()
         try:
@@ -760,52 +770,69 @@ class LastWord(commands.Cog):
         # ignore commands
         if message.content.startswith("."):
             return
+        # letter-pick in progress — nobody types words right now
+        if g.get("picking"):
+            return
         if message.author.id != g["current"].id:
             return
         content = message.content.strip()
         # pass handling
         if content.lower() in ("pass", "skip") and g["current"].passes > 0:
+            g["turn_id"] = g.get("turn_id", 0) + 1  # void pending timer before any await
             g["current"].passes -= 1
             try:
                 await message.add_reaction("✓")
             except Exception:
-                pass
-            await message.channel.send(f"**{g['current'].name}** passed. Passes left: {g['current'].passes}")
+                log.warning("lw: ✓ reaction failed", exc_info=True)
+            await message.channel.send(
+                f"{g['current'].user.mention} passed ({g['current'].passes} left)."
+            )
             self._next_player(message.channel.id)
             await self._update_board(message.channel.id)
             self._reset_timer(message.channel.id)
             return
         ok, reason = self._validate(message.channel.id, content)
         if ok:
+            g["turn_id"] = g.get("turn_id", 0) + 1  # kill the timer BEFORE any await
             try:
                 await message.add_reaction("✓")
             except Exception:
-                pass
+                log.warning("lw: ✓ reaction failed", exc_info=True)
             clean = _clean_word(content)
             g["used"].add(clean)
             g["last_word"] = clean
             if len(clean) > len(g.get("longest_word", "")):
                 g["longest_word"] = clean
-            g["clean_streak"] = g.get("clean_streak", 0) + 1
-            g["best_streak"] = max(g.get("best_streak", 0), g["clean_streak"])
+            g["clean_streak"] += 1
+            g["best_streak"] = max(g["best_streak"], g["clean_streak"])
             g["letter"] = clean[-1]
             self._next_player(message.channel.id)
             await self._update_board(message.channel.id)
             self._reset_timer(message.channel.id)
         else:
+            g["turn_id"] = g.get("turn_id", 0) + 1
             try:
                 await message.add_reaction("✗")
             except Exception:
-                pass
+                log.warning("lw: ✗ reaction failed", exc_info=True)
             g["clean_streak"] = 0
+            will_lose_life = g["current"].penalty + 1 >= g["current"].strikes
             is_elim = await g["current"].add_penalty(message.channel)
+            if message.channel.id not in self._games:
+                return
             if is_elim:
                 await self._eliminate(message.channel.id, g["current"], message.channel)
                 if message.channel.id not in self._games:
                     return
-            if message.channel.id in self._games:
                 await self._update_board(message.channel.id)
                 self._reset_timer(message.channel.id)
+                return
+            if will_lose_life:
+                # life lost on a wrong word — loser picks the next letter
+                await self._letter_pick(message.channel.id, g["current"])
+                return
+            await self._update_board(message.channel.id)
+            self._reset_timer(message.channel.id)
 
 
 async def setup(bot: commands.Bot):

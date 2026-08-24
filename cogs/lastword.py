@@ -13,10 +13,9 @@ from pathlib import Path
 
 import aiohttp
 import discord
-import numpy as np
 from discord.ext import commands
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from cogs.tiercard import COLOR_PRESETS, generate_gradient_card
 from utils import CREATOR_ID, DATA_DIR, help_meta, load_json, save_json
 
 log = logging.getLogger(__name__)
@@ -28,127 +27,7 @@ COG_META = {
 }
 
 WORDS_PATH = Path(__file__).parent.parent / "assets/words_en.txt"
-FONT_PATH = Path(__file__).parent.parent / "assets/BarberChop.otf"
 STATS_FILE = f"{DATA_DIR}/lwstats.json"
-
-COLOR_PRESETS = {
-    "pink": ((255, 160, 190), (215, 38, 96)),
-    "red": ((255, 100, 100), (180, 0, 30)),
-    "purple": ((210, 140, 255), (110, 20, 180)),
-    "blue": ((130, 200, 255), (20, 80, 220)),
-    "cyan": ((150, 255, 240), (0, 160, 170)),
-    "gold": ((255, 225, 130), (210, 130, 0)),
-    "green": ((160, 255, 160), (30, 150, 50)),
-    "sunset": ((255, 120, 80), (160, 20, 90)),
-    "ocean": ((0, 210, 255), (10, 30, 90)),
-    "neon": ((180, 255, 0), (0, 120, 60)),
-    "violet": ((170, 120, 255), (60, 10, 110)),
-    "peach": ((255, 180, 140), (220, 70, 60)),
-    "mint": ((130, 255, 190), (10, 120, 110)),
-    "amber": ((255, 190, 60), (180, 60, 0)),
-    "rose": ((255, 130, 170), (130, 20, 70)),
-    "midnight": ((120, 140, 220), (15, 20, 50)),
-    "lavender": ((220, 180, 255), (90, 60, 150)),
-}
-
-# ── image helpers (ported from tiercard, nextcord → discord.py) ──
-
-def center_crop_1to1(img: Image.Image) -> Image.Image:
-    w, h = img.size
-    if w == h:
-        return img
-    d = min(w, h)
-    return img.crop(((w - d) // 2, (h - d) // 2, (w + d) // 2, (h + d) // 2))
-
-
-def get_fitted_font(text: str, font_path: Path, max_width: int, initial_size: int = 90):
-    dummy = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    size = initial_size
-    # fallback chain: BarberChop → DejaVu → default
-    candidates = []
-    if font_path.exists():
-        candidates.append(str(font_path))
-    candidates += [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    ]
-    chosen = candidates[0] if candidates else None
-    while size > 10:
-        try:
-            font = ImageFont.truetype(chosen, size) if chosen else ImageFont.load_default()
-        except Exception:
-            font = ImageFont.load_default()
-        bbox = dummy.textbbox((0, 0), text, font=font)
-        w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        if w <= max_width:
-            return font, w, h
-        size -= 4
-    try:
-        font = ImageFont.truetype(chosen, 10) if chosen else ImageFont.load_default()
-    except Exception:
-        font = ImageFont.load_default()
-    bbox = dummy.textbbox((0, 0), text, font=font)
-    return font, bbox[2] - bbox[0], bbox[3] - bbox[1]
-
-
-def generate_gradient_card(base_img_bytes: bytes, title: str, name: str, preset_name: str = "pink") -> io.BytesIO:
-    color_mid, color_bottom = COLOR_PRESETS.get(preset_name.lower(), COLOR_PRESETS["pink"])
-    color_top_left = (255, 255, 255)
-    raw_img = Image.open(io.BytesIO(base_img_bytes)).convert("RGBA")
-    base_img = center_crop_1to1(raw_img)
-    title_str = title.upper()
-    name_str = name.upper()
-    side_margin = int(base_img.width * 0.09)
-    max_text_width = base_img.width - (side_margin * 2)
-    font_title, w1, h1 = get_fitted_font(title_str, FONT_PATH, max_text_width, initial_size=90)
-    font_name, w2, h2 = get_fitted_font(name_str, FONT_PATH, max_text_width, initial_size=90)
-    padding_x = side_margin
-    padding_y = 40
-    max_w = max(w1, w2)
-    overlap_offset = -10
-    total_text_h = h1 + h2 - overlap_offset
-    width = int(max_w + padding_x * 2)
-    height = int(total_text_h + padding_y * 2)
-    top_y = padding_y + (h1 // 2)
-    bottom_y = top_y + (h1 // 2) + (h2 // 2) - overlap_offset
-    x_grid, y_grid = np.meshgrid(np.linspace(0, 1, width), np.linspace(0, 1, height))
-    raw_diag = (x_grid + y_grid) / 2.0
-    gamma = 2.2
-    diag_ratio = np.power(raw_diag, gamma)
-    diag_ratio = np.clip(diag_ratio, 0.0, 1.0)[:, :, None]
-    c_top = np.array(color_top_left, dtype=np.float32)
-    c_mid = np.array(color_mid, dtype=np.float32)
-    c_bot = np.array(color_bottom, dtype=np.float32)
-    gradient_rgb = np.zeros((height, width, 3), dtype=np.float32)
-    mask_upper = diag_ratio < 0.35
-    r_upper = diag_ratio / 0.35
-    gradient_rgb += mask_upper * ((1 - r_upper) * c_top + r_upper * c_mid)
-    mask_lower = diag_ratio >= 0.35
-    r_lower = np.clip((diag_ratio - 0.35) / 0.65, 0.0, 1.0)
-    gradient_rgb += mask_lower * ((1 - r_lower) * c_mid + r_lower * c_bot)
-    gradient_img = Image.fromarray(gradient_rgb.astype(np.uint8), mode="RGB")
-    title_mask = Image.new("L", (width, height), 0)
-    draw_tmask = ImageDraw.Draw(title_mask)
-    draw_tmask.text((width // 2, top_y), title_str, font=font_title, fill=255, anchor="mm")
-    gradient_img.putalpha(title_mask)
-    name_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw_name = ImageDraw.Draw(name_layer)
-    draw_name.text((width // 2, bottom_y), name_str, font=font_name, fill=(250, 245, 250, 255), anchor="mm")
-    shadow_mask = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw_shadow = ImageDraw.Draw(shadow_mask)
-    draw_shadow.text((width // 2, top_y), title_str, font=font_title, fill=(0, 0, 0, 240), anchor="mm", stroke_width=5, stroke_fill=(0, 0, 0, 255))
-    draw_shadow.text((width // 2, bottom_y), name_str, font=font_name, fill=(0, 0, 0, 240), anchor="mm", stroke_width=5, stroke_fill=(0, 0, 0, 255))
-    shadow_layer = shadow_mask.filter(ImageFilter.GaussianBlur(radius=5))
-    pos_x = (base_img.width - width) // 2
-    pos_y = base_img.height - height - int(base_img.height * 0.05)
-    base_img.alpha_composite(shadow_layer, (pos_x, pos_y + 5))
-    base_img.alpha_composite(gradient_img, (pos_x, pos_y))
-    base_img.alpha_composite(name_layer, (pos_x, pos_y))
-    buffer = io.BytesIO()
-    base_img.save(buffer, format="PNG")
-    buffer.seek(0)
-    return buffer
-
 
 # ── helpers ──
 
@@ -491,6 +370,7 @@ class LastWord(commands.Cog):
                 "turn_id": 0,
                 "picking": False,
                 "elims": 0,
+                "words_played": 0,
                 "start_ts": time.time(),
                 "clean_streak": 0,
                 "best_streak": 0,
@@ -703,10 +583,12 @@ class LastWord(commands.Cog):
             return
         cur = g["current"]
         last = g.get("last_word")
+        need = g["letter"].upper()
+        suffix = f" ({g.get('chain_len', 1)} letters)" if len(need) > 1 else ""
         if last:
-            content = f"{cur.user.mention} — \"{last}\" → **{g['letter'].upper()}**"
+            content = f"{cur.user.mention} — \"{last}\" → **{need}**{suffix}"
         else:
-            content = f"{cur.user.mention} — start with **{g['letter'].upper()}**"
+            content = f"{cur.user.mention} — start with **{need}**{suffix}"
         # delete old board and send fresh — keeps it at bottom, no edit spam
         try:
             if g.get("board_msg"):
@@ -858,9 +740,9 @@ class LastWord(commands.Cog):
             g["turn_id"] = g.get("turn_id", 0) + 1  # void pending timer before any await
             g["current"].passes -= 1
             try:
-                await message.add_reaction("✓")
+                await message.add_reaction("✅")
             except Exception:
-                log.warning("lw: ✓ reaction failed", exc_info=True)
+                log.warning("lw: ✅ reaction failed", exc_info=True)
             g = self._games.get(message.channel.id)
             if not g:
                 return
@@ -875,9 +757,9 @@ class LastWord(commands.Cog):
         if ok:
             g["turn_id"] = g.get("turn_id", 0) + 1  # kill the timer BEFORE any await
             try:
-                await message.add_reaction("✓")
+                await message.add_reaction("✅")
             except Exception:
-                log.warning("lw: ✓ reaction failed", exc_info=True)
+                log.warning("lw: ✅ reaction failed", exc_info=True)
             g = self._games.get(message.channel.id)
             if not g:
                 return
@@ -893,16 +775,20 @@ class LastWord(commands.Cog):
             if len(clean) > len(cur.longest_word):
                 cur.longest_word = clean
             g["best_streak"] = max(g["best_streak"], g["clean_streak"])
-            g["letter"] = clean[-1]
+            # difficulty ramp: last 1 letter, then 2 after 12 words, 3 after 24
+            g["words_played"] = g.get("words_played", 0) + 1
+            chain_len = min(3, 1 + g["words_played"] // 12)
+            g["chain_len"] = chain_len
+            g["letter"] = clean[-chain_len:]
             self._next_player(message.channel.id)
             await self._update_board(message.channel.id)
             self._reset_timer(message.channel.id)
         else:
             g["turn_id"] = g.get("turn_id", 0) + 1
             try:
-                await message.add_reaction("✗")
+                await message.add_reaction("❌")
             except Exception:
-                log.warning("lw: ✗ reaction failed", exc_info=True)
+                log.warning("lw: ❌ reaction failed", exc_info=True)
             g["clean_streak"] = 0
             will_lose_life = g["current"].penalty + 1 >= g["current"].strikes
             is_elim = await g["current"].add_penalty(message.channel)

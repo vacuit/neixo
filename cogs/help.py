@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
+import sys
 from typing import Any
 
 import discord
 from discord.ext import commands
 
-from utils import get_aliases, get_config, get_embed_color, help_meta, is_owner_or_creator
+from utils import CREATOR_ID, get_aliases, get_config, get_embed_color, get_help_meta, help_meta, is_owner_or_creator
 
 log = logging.getLogger(__name__)
 
@@ -104,29 +105,62 @@ def _sec_icon(sec_label: str) -> str:
 
 # ── permission helpers ────────────────────────────────────────
 
-def _can_see(d: dict[str, Any], is_owner: bool, is_wl: bool, has_admin: bool) -> bool:
+def _can_see(d: dict[str, Any], is_owner: bool, is_wl: bool, has_admin: bool, is_creator: bool | None = None, is_guild_owner: bool | None = None) -> bool:
+    # is_owner is legacy combined (creator or guild_owner) for backwards compat
+    # is_creator / is_guild_owner allow precise checks when provided
+    if is_creator is None:
+        # fallback: if CREATOR_ID is 0 we cannot distinguish, treat is_owner as creator
+        is_creator = is_owner and CREATOR_ID != 0
+        # if we cannot determine, keep legacy is_owner as creator fallback for creator tier
+        # but also allow is_owner to satisfy owner tier
+        if CREATOR_ID == 0:
+            is_creator = False
+    if is_guild_owner is None:
+        is_guild_owner = is_owner
     perm_tier = d.get("perm_tier", "public")
-    if perm_tier in ("creator", "owner") or d.get("owner"):
-        return is_owner
+    # explicit perm_tier checks - most specific first
+    if perm_tier == "creator":
+        return bool(is_creator)
+    if perm_tier == "owner":
+        return bool(is_creator or is_guild_owner)
     if perm_tier == "guild_owner":
-        return is_owner or has_admin
+        return bool(is_guild_owner or is_creator)
     if perm_tier in ("whitelist", "staff") or d.get("staff"):
-        return is_owner or is_wl
+        return bool(is_creator or is_guild_owner or is_wl)
     if perm_tier == "admin" or d.get("admin"):
-        return is_owner or has_admin
+        return bool(is_creator or is_guild_owner or has_admin)
+    if d.get("owner"):
+        return bool(is_creator or is_guild_owner)
     return True
 
 
 # ── runtime metadata collector ────────────────────────────────
 
-def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
+# cache keyed by (is_creator, is_guild_owner, is_owner, is_wl, has_admin)
+_collect_cache: dict[tuple, tuple[dict, dict]] = {}
+
+
+def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool, is_creator: bool | None = None, is_guild_owner: bool | None = None):
+    # normalize creator/guild_owner for cache key
+    if is_creator is None:
+        is_creator = bool(is_owner and CREATOR_ID != 0 and False)  # will be overridden by caller when possible
+        # if caller didn't provide, fallback: treat is_owner as both
+        # caching still works but may be less precise; caller should provide explicit values
+        is_creator_key = is_owner
+        is_guild_owner_key = is_owner
+    else:
+        is_creator_key = bool(is_creator)
+        is_guild_owner_key = bool(is_guild_owner if is_guild_owner is not None else is_owner)
+
+    cache_key = (is_creator_key, is_guild_owner_key, bool(is_owner), bool(is_wl), bool(has_admin))
+    if cache_key in _collect_cache:
+        # return shallow copies to prevent caller mutation affecting cache
+        cats, idx = _collect_cache[cache_key]
+        # we return the same objects but callers treat as read-only; deep copy would be expensive
+        return cats, idx
+
     categories: dict[str, Any] = {}
     cmd_index: dict[str, Any] = {}
-    seen_metas: set[int] = set()
-
-    import sys
-
-    from utils import get_help_meta
 
     def _process_command(cmd, cat_id, cat_label):
         meta = get_help_meta(cmd)
@@ -146,7 +180,7 @@ def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
             "perm_tier": perm_tier,
             "discord_perms": discord_perms,
         }
-        if not _can_see(d, is_owner, is_wl, has_admin):
+        if not _can_see(d, is_owner, is_wl, has_admin, is_creator=is_creator, is_guild_owner=is_guild_owner):
             return
 
         cmd_name = cmd.qualified_name
@@ -158,11 +192,21 @@ def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
         examples = meta.get("examples") or []
         note = meta.get("note")
 
-        # Extract subcommand list if Group
+        # Extract subcommand list if Group - filtered by _can_see
         subcmds = []
         if isinstance(cmd, commands.Group):
             for sc in cmd.commands:
                 sc_meta = get_help_meta(sc) or {}
+                sc_perm = sc_meta.get("perm_tier", "public")
+                sc_d = {
+                    "owner": sc_meta.get("owner", False),
+                    "staff": sc_meta.get("staff", False),
+                    "admin": sc_meta.get("admin", False),
+                    "perm_tier": sc_perm,
+                    "discord_perms": sc_meta.get("discord_perms", []),
+                }
+                if not _can_see(sc_d, is_owner, is_wl, has_admin, is_creator=is_creator, is_guild_owner=is_guild_owner):
+                    continue
                 sc_desc = sc_meta.get("desc") or sc.help or "No description."
                 sc_usage = sc_meta.get("usage") or f".{sc.qualified_name}"
                 subcmds.append({
@@ -189,6 +233,8 @@ def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
         categories[cat_id]["sections"].setdefault(sec, [])
         categories[cat_id]["sections"][sec].append((cmd_name, d))
         cmd_index[cmd_name] = d
+        for alias in cmd.aliases:
+            cmd_index[alias.lower()] = d
 
         if isinstance(cmd, commands.Group):
             for subcmd in cmd.commands:
@@ -202,10 +248,6 @@ def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
         if not meta or not isinstance(meta, dict):
             continue
 
-        if id(meta) in seen_metas:
-            continue
-        seen_metas.add(id(meta))
-
         cat_id = str(meta.get("category", cog.__class__.__name__.lower())).strip()
         cat_label = str(meta.get("label", cat_id.title())).strip()
         cat_desc = str(meta.get("desc", "")).strip()
@@ -213,11 +255,14 @@ def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
         cat_owner = meta.get("owner", False)
         cat_admin = meta.get("admin", False)
 
-        if cat_owner and not is_owner:
+        # Check category visibility using same _can_see logic for consistency
+        cat_d = {"owner": cat_owner, "staff": cat_staff, "admin": cat_admin, "perm_tier": meta.get("perm_tier", "public")}
+        # For categories without explicit perm_tier, use staff/owner/admin flags
+        if cat_owner and not _can_see({"perm_tier": "owner", "owner": True}, is_owner, is_wl, has_admin, is_creator=is_creator, is_guild_owner=is_guild_owner):
             continue
-        if cat_admin and not (is_owner or has_admin):
+        if cat_admin and not _can_see({"perm_tier": "admin", "admin": True}, is_owner, is_wl, has_admin, is_creator=is_creator, is_guild_owner=is_guild_owner):
             continue
-        if cat_staff and not (is_owner or is_wl):
+        if cat_staff and not _can_see({"perm_tier": "whitelist", "staff": True}, is_owner, is_wl, has_admin, is_creator=is_creator, is_guild_owner=is_guild_owner):
             continue
 
         if cat_id not in categories:
@@ -229,6 +274,10 @@ def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
                 "admin": cat_admin,
                 "sections": {},
             }
+        else:
+            # Merge categories sharing same cat_id from different cogs (e.g., both utility)
+            # Keep first label/desc but ensure sections dict exists
+            pass
 
         for cmd in cog.get_commands():
             _process_command(cmd, cat_id, cat_label)
@@ -237,7 +286,12 @@ def _collect(bot: commands.Bot, is_owner: bool, is_wl: bool, has_admin: bool):
         for sec in cat["sections"]:
             cat["sections"][sec].sort(key=lambda x: x[0])
 
+    _collect_cache[cache_key] = (categories, cmd_index)
     return categories, cmd_index
+
+
+def _invalidate_collect_cache():
+    _collect_cache.clear()
 
 
 # ── embed builder for .help <command> ─────────────────────────
@@ -261,7 +315,7 @@ def _build_detail_embed(
         title = f"\u2726 .{cmd_name}"
 
     embed = discord.Embed(color=color)
-    avatar_url = bot.user.display_avatar.url if bot.user else None
+    avatar_url = bot.user.display_avatar.url if bot.user and getattr(bot.user, "display_avatar", None) else None
     embed.set_author(name=title, icon_url=avatar_url)
 
     # 1. Syntax / Usage
@@ -292,7 +346,7 @@ def _build_detail_embed(
         ex_lines = [f"\u2022 `{ex}`" if not ex.startswith("`") else f"\u2022 {ex}" for ex in examples]
         embed.add_field(name="Examples", value="\n".join(ex_lines), inline=False)
 
-    # 5. Subcommands (if group)
+    # 5. Subcommands (if group) - already filtered
     subcommands = d.get("subcommands") or []
     if subcommands:
         sub_lines = []
@@ -349,6 +403,14 @@ class HelpCog(commands.Cog, name="Help"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
+    @commands.Cog.listener()
+    async def on_cog_add(self, cog):
+        _invalidate_collect_cache()
+
+    @commands.Cog.listener()
+    async def on_cog_remove(self, cog):
+        _invalidate_collect_cache()
+
     @commands.command(name="help", aliases=["h"])
     @help_meta(
         usage="`.help [command]`",
@@ -365,10 +427,14 @@ class HelpCog(commands.Cog, name="Help"):
         guild_id = ctx.guild.id if ctx.guild else 0
         guild_config = config.get(str(guild_id), {})
         whitelist = guild_config.get("whitelist", [])
-        is_owner = is_owner_or_creator(ctx)
+        is_owner_combined = is_owner_or_creator(ctx)
+        # precise flags for _can_see
+        is_creator = (ctx.author.id == CREATOR_ID) if CREATOR_ID else False
+        is_guild_owner = (ctx.guild is not None and ctx.author.id == getattr(ctx.guild, "owner_id", None))
+        # has_admin: only if guild exists and perms available
+        perms = getattr(ctx.author, "guild_permissions", None) if ctx.guild else None
+        has_admin = bool(perms and getattr(perms, "administrator", False)) if ctx.guild else False
         is_wl = str(ctx.author.id) in {str(uid) for uid in whitelist}
-        perms = getattr(ctx.author, "guild_permissions", None)
-        has_admin = perms.administrator if perms and ctx.guild else False
         if not ctx.guild:
             is_wl = False
             has_admin = False
@@ -376,40 +442,79 @@ class HelpCog(commands.Cog, name="Help"):
 
         if command:
             cmd = command.lower().lstrip(".")
-            _, cmd_index = _collect(self.bot, is_owner, is_wl, has_admin)
+            # Use precise flags for index; also pass legacy is_owner for backwards compat
+            _, cmd_index = _collect(self.bot, is_owner_combined, is_wl, has_admin, is_creator=is_creator, is_guild_owner=is_guild_owner)
 
             if cmd in cmd_index:
                 d = cmd_index[cmd]
                 cat_label = d.get("_cat_label", "")
                 sec_label = d.get("section", "")
                 embed = _build_detail_embed(self.bot, color, cmd, d, cat_label, sec_label)
-                return await ctx.send(embed=embed)
+                try:
+                    return await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                except discord.Forbidden:
+                    # fallback to plain text if no embed perms
+                    return await ctx.send(f"**.{cmd}** — {d.get('desc','')}\n{d.get('usage','')}", allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    return await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
             # custom aliases aren't registered commands — show the real
-            # command's help instead of "not found"
-            cmd = get_aliases().get(cmd, cmd)
-
-            real_cmd = self.bot.get_command(cmd)
-            if real_cmd:
-                embed = discord.Embed(color=color)
-                embed.set_author(name=f".{real_cmd.name}", icon_url=self.bot.user.display_avatar.url)
-                usage = (f"`.{real_cmd.name} {real_cmd.signature}`"
-                         if real_cmd.signature else f"`.{real_cmd.name}`")
-                embed.add_field(name="Usage", value=usage, inline=False)
-                embed.add_field(name="Description", value=real_cmd.help or "No description.", inline=False)
-                if real_cmd.aliases:
-                    embed.add_field(name="Aliases",
-                                    value=" \u00b7 ".join(f"`{a}`" for a in real_cmd.aliases), inline=False)
-                embed.add_field(name="Category", value=real_cmd.cog_name or "Unknown", inline=False)
-                return await ctx.send(embed=embed)
+            # command's help instead of "not found", but only if visible
+            alias_target = get_aliases().get(cmd)
+            if alias_target:
+                # alias_target is stored lowercased; bot.get_command is case-insensitive but lower suffices
+                if alias_target in cmd_index:
+                    d = cmd_index[alias_target]
+                    cat_label = d.get("_cat_label", "")
+                    sec_label = d.get("section", "")
+                    embed = _build_detail_embed(self.bot, color, alias_target, d, cat_label, sec_label)
+                    try:
+                        return await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                    except discord.Forbidden:
+                        return await ctx.send(f"**.{alias_target}** — {d.get('desc','')}", allowed_mentions=discord.AllowedMentions.none())
+                # alias points to non-visible or non-existent command -> treat as not found (do not leak)
+                # also check via get_help_meta on the real command object for visibility
+                real_cmd = self.bot.get_command(alias_target)
+                if real_cmd:
+                    meta = get_help_meta(real_cmd)
+                    if meta:
+                        d_check = {
+                            "owner": meta.get("owner", False),
+                            "staff": meta.get("staff", False),
+                            "admin": meta.get("admin", False),
+                            "perm_tier": meta.get("perm_tier", "public"),
+                        }
+                        if not _can_see(d_check, is_owner_combined, is_wl, has_admin, is_creator=is_creator, is_guild_owner=is_guild_owner):
+                            return await ctx.send(
+                                f"Command `{cmd}` not found. Use `.help` to browse all commands.",
+                                allowed_mentions=discord.AllowedMentions.none()
+                            )
+                    # if no meta or visible, render generic but with bot.user guard
+                    embed = discord.Embed(color=color)
+                    avatar_url = self.bot.user.display_avatar.url if self.bot.user and getattr(self.bot.user, "display_avatar", None) else None
+                    embed.set_author(name=f".{real_cmd.name}", icon_url=avatar_url)
+                    usage = (f"`.{real_cmd.name} {real_cmd.signature}`"
+                             if real_cmd.signature else f"`.{real_cmd.name}`")
+                    embed.add_field(name="Usage", value=usage, inline=False)
+                    embed.add_field(name="Description", value=real_cmd.help or "No description.", inline=False)
+                    if real_cmd.aliases:
+                        embed.add_field(name="Aliases",
+                                        value=" \u00B7 ".join(f"`{a}`" for a in real_cmd.aliases), inline=False)
+                    embed.add_field(name="Category", value=real_cmd.cog_name or "Unknown", inline=False)
+                    try:
+                        return await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                    except discord.Forbidden:
+                        return await ctx.send(f"**.{real_cmd.name}** {usage}", allowed_mentions=discord.AllowedMentions.none())
 
             return await ctx.send(
-                f"Command `{cmd}` not found. Use `.help` to browse all commands."
+                f"Command `{cmd}` not found. Use `.help` to browse all commands.",
+                allowed_mentions=discord.AllowedMentions.none()
             )
 
         await ctx.send(
             f"{ctx.author.mention} **https://auroristic.github.io/xo/** for all commands,\n"
-            f"use `.help <command>` for specific command or ping n ask me"
+            f"use `.help <command>` for specific command or ping n ask me",
+            allowed_mentions=discord.AllowedMentions.none()
         )
 
 

@@ -1,0 +1,491 @@
+{% extends "base.html" %}
+{% block title %}AI Control & Model Lab{% endblock %}
+{% block content %}
+<div id="models-lab" data-csrf="{{ csrf }}" data-is-creator="{{ 'true' if is_creator else 'false' }}">
+  <div class="page-header row-wrap-md">
+    <div>
+      <h1 class="page-title">AI Studio & Model Lab</h1>
+      <p class="page-subtitle">Add APIs & keys, pull /models catalogs, test prompts, and customize Server vs DM AI live without editing code</p>
+    </div>
+    <button id="models-refresh-btn" type="button" class="ghost btn-action">Pull Fresh /models</button>
+  </div>
+
+  <!-- Live Active AI Status Summary -->
+  <div class="grid-stats grid-stats-sm mb-md">
+    <div class="card stat-card card-compact">
+      <div class="stat-label">
+        <span>Server Active Model</span>
+        <span id="summary-srv-status" class="pill pill-sm {{ 'ok' if ai_config.server.enabled else 'danger' }}">{{ 'active' if ai_config.server.enabled else 'paused' }}</span>
+      </div>
+      <code id="summary-srv-model" class="fs-13 fw-600 text-s0 truncate-cell">{{ ai_config.primary_model }}</code>
+    </div>
+    <div class="card stat-card card-compact">
+      <div class="stat-label">
+        <span>DM Active Model</span>
+        <span id="summary-dm-status" class="pill pill-sm {{ 'ok' if ai_config.dm.enabled else 'danger' }}">{{ 'active' if ai_config.dm.enabled else 'paused' }}</span>
+      </div>
+      <code id="summary-dm-model" class="fs-13 fw-600 text-s0 truncate-cell">{{ ai_config.dm_primary_model }}</code>
+    </div>
+    <div class="card stat-card card-compact">
+      <div class="stat-label">Bot Roster</div>
+      <div id="summary-roster-count" class="stat-value stat-value-sm">{{ ai_config.roster|length }}</div>
+      <div class="stat-sub">selectable in bot &amp; fallbacks</div>
+    </div>
+    <div class="card stat-card card-compact">
+      <div class="stat-label">Configured APIs</div>
+      <div id="summary-provider-count" class="stat-value stat-value-sm">{{ providers|selectattr('configured')|list|length }}/{{ providers|length }}</div>
+      <div class="stat-sub">live hot-reload enabled</div>
+    </div>
+  </div>
+
+  {% if not is_creator %}
+  <div class="card card-spaced card-danger mb-md">
+    <div class="danger-title">Read-Only View</div>
+    <div class="text-s2 fs-125">Only the Bot Creator can add API keys or modify global Server/DM AI settings. You can still inspect and run test prompts.</div>
+  </div>
+  {% endif %}
+
+  <!-- Studio Sub-Navigation Tabs -->
+  <div class="subnav-tabs" id="models-subnav">
+    <button type="button" class="subnav-tab active" data-subtab="catalog">Test &amp; /models Catalog</button>
+    <button type="button" class="subnav-tab" data-subtab="studio">Bot AI Config (Server vs DM)</button>
+    <button type="button" class="subnav-tab" data-subtab="providers">APIs &amp; Keys</button>
+  </div>
+
+  <!-- ══ SUBTAB 1: TEST & CATALOG ══════════════════════════════ -->
+  <div class="subtab-panel" id="subtab-catalog">
+    <!-- Provider Switcher Strip (rebuilt dynamically when APIs change) -->
+    <div class="provider-tabs" id="provider-tabs">
+      {% for p in providers %}
+      <button
+        type="button"
+        class="provider-tab {{ 'active' if loop.first else '' }}"
+        data-provider="{{ p.id }}"
+        data-configured="{{ 'true' if p.configured else 'false' }}"
+        data-key-labels="{{ p.key_labels|join(',') }}"
+      >
+        <div class="provider-tab-top">
+          <span class="provider-tab-name">{{ p.name }}</span>
+          <span class="pill pill-sm {{ 'ok' if p.configured else 'off' }}" data-provider-badge="{{ p.id }}">
+            {{ p.key_count ~ (' keys' if p.key_count != 1 else ' key') if p.configured else 'no key' }}
+          </span>
+        </div>
+        <div class="provider-tab-sub">{{ p.note }}</div>
+      </button>
+      {% endfor %}
+    </div>
+
+    <!-- Interactive Test Bench + Recent Runs -->
+    <div class="models-workbench">
+      <div class="card">
+        <div class="card-highlight"></div>
+        <div class="stat-label">
+          <span>Interactive Prompt Bench</span>
+          <span id="bench-status-pill" class="pill off">idle</span>
+        </div>
+
+        <form id="model-test-form" class="col-gap-md">
+          <div class="bench-row">
+            <div class="bench-field bench-field-provider">
+              <label for="bench-provider" class="field-label">Provider</label>
+              <select id="bench-provider" class="filter-select w-full">
+                {% for p in providers %}
+                <option value="{{ p.id }}">{{ p.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="bench-field bench-field-model">
+              <label for="bench-model" class="field-label">Model ID</label>
+              <input id="bench-model" list="bench-models-datalist" class="search-input-box w-full font-mono" placeholder="Pick from table below or type any model id..." required>
+              <datalist id="bench-models-datalist"></datalist>
+            </div>
+            <div class="bench-field bench-field-key">
+              <label for="bench-key-slot" class="field-label">Key Slot</label>
+              <select id="bench-key-slot" class="filter-select w-full"></select>
+            </div>
+          </div>
+
+          <div class="bench-presets" id="bench-presets">
+            <span class="field-label">Presets</span>
+            <button type="button" class="ghost btn-xs preset-btn" data-prompt="yo whats good, reply in one casual lowercase sentence" data-tools="false">vibe check</button>
+            <button type="button" class="ghost btn-xs preset-btn" data-prompt="roast someone gently for playing league at 4am in casual lowercase discord slang" data-tools="false">banter</button>
+            <button type="button" class="ghost btn-xs preset-btn" data-prompt="call the ping_check tool with note='alive'" data-tools="true">tool call</button>
+            <button type="button" class="ghost btn-xs preset-btn" data-prompt="what is 17 * 24 + 9? answer briefly." data-tools="false">math</button>
+          </div>
+
+          <div class="bench-row">
+            <div class="bench-field bench-field-sys">
+              <label for="bench-system" class="field-label">System Prompt (optional)</label>
+              <input id="bench-system" class="search-input-box w-full" placeholder="Optional system persona / instruction...">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="bench-max-tokens" class="field-label">Max Tokens</label>
+              <input id="bench-max-tokens" type="number" min="16" max="2048" value="256" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="bench-temp" class="field-label">Temp</label>
+              <input id="bench-temp" type="number" min="0" max="2" step="0.1" value="0.7" class="search-input-box w-full">
+            </div>
+          </div>
+
+          <div>
+            <label for="bench-prompt" class="field-label">Prompt</label>
+            <textarea id="bench-prompt" rows="3" class="w-full bench-textarea" placeholder="Enter test prompt..." required>yo whats good, reply in one short sentence</textarea>
+          </div>
+
+          <div class="row-wrap-md">
+            <label class="checkbox-inline">
+              <input id="bench-tools" type="checkbox">
+              <span>Include test tool schema (check tool calling)</span>
+            </label>
+            <div class="row-sm">
+              <button id="bench-run-btn" type="submit" class="btn btn-action">Run Test</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="bench-output-wrap divider-top">
+          <div class="row-wrap-md mb-sm">
+            <span class="eyebrow">Response Output</span>
+            <div id="bench-metrics" class="row-sm text-s3 fs-12 font-mono"></div>
+          </div>
+          <pre id="bench-output" class="logs bench-output">Pick a model below and click "Test" or run any prompt above.</pre>
+          <div id="bench-extras" class="bench-extras is-hidden"></div>
+        </div>
+      </div>
+
+      <!-- Session Runs History -->
+      <div class="card">
+        <div class="card-highlight"></div>
+        <div class="stat-label">
+          <span>Recent Test Runs</span>
+          <button id="bench-clear-history" type="button" class="ghost btn-xs">Clear</button>
+        </div>
+        <div id="bench-history" class="bench-history">
+          <p class="sub text-s3 fs-125">No runs recorded in this tab yet.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live /models Catalog Section -->
+    <div class="section-title row-wrap-md">
+      <span>
+        Available Models <span id="catalog-count-pill" class="pill">loading...</span>
+      </span>
+      <div class="row-sm">
+        <button id="catalog-ping-batch-btn" type="button" class="ghost btn-md">Ping Visible (10)</button>
+        <button id="catalog-ping-stop-btn" type="button" class="ghost btn-md text-danger is-hidden">Stop Ping</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input id="models-search" class="search-input-box input-grow-md" placeholder="Search model ID, owner, or type...">
+      <div class="row-wrap">
+        <select id="models-filter" class="filter-select">
+          <option value="all">All Models</option>
+          <option value="chat">Chat Only</option>
+          <option value="free">Free Tier Only</option>
+          <option value="vision">Vision Capable</option>
+          <option value="in_bot">In Bot Roster</option>
+          <option value="ok">Tested OK</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="catalog-error-banner" class="card card-danger is-hidden mb-md">
+      <div>
+        <div class="danger-title">Catalog Fetch Failed</div>
+        <div id="catalog-error-text" class="text-s2 fs-125"></div>
+      </div>
+    </div>
+
+    <div class="table-container">
+      <table id="models-table">
+        <thead>
+          <tr>
+            <th>Model ID</th>
+            <th>Capabilities</th>
+            <th class="th-status">Live Probe</th>
+            <th class="th-action-wide">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="models-tbody">
+          <tr><td colspan="4" class="empty-cell-lg">Loading /models catalog...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ══ SUBTAB 2: BOT AI STUDIO (SERVER vs DM) ═══════════════ -->
+  <div class="subtab-panel is-hidden" id="subtab-studio">
+    <div class="studio-split-grid">
+      <!-- SERVER AI COLUMN -->
+      <div class="card">
+        <div class="card-highlight"></div>
+        <div class="stat-label">
+          <span>Server AI (Guild Channels)</span>
+          <label class="checkbox-inline">
+            <input id="srv-enabled" type="checkbox">
+            <span>Enabled</span>
+          </label>
+        </div>
+
+        <div class="col-gap-md">
+          <div>
+            <label for="srv-primary-model" class="field-label">Active Server Model</label>
+            <select id="srv-primary-model" class="filter-select w-full mt-xs font-mono"></select>
+          </div>
+
+          <div class="bench-row">
+            <div class="bench-field bench-field-num">
+              <label for="srv-temp" class="field-label">Temp</label>
+              <input id="srv-temp" type="number" step="0.05" min="0" max="2" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="srv-top-p" class="field-label">Top-P</label>
+              <input id="srv-top-p" type="number" step="0.05" min="0.05" max="1" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="srv-max-tokens" class="field-label">Max Tokens</label>
+              <input id="srv-max-tokens" type="number" min="32" max="4096" class="search-input-box w-full">
+            </div>
+          </div>
+
+          <div class="bench-row">
+            <div class="bench-field bench-field-num">
+              <label for="srv-timeout" class="field-label">Timeout (s)</label>
+              <input id="srv-timeout" type="number" step="1" min="5" max="120" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="srv-vision-timeout" class="field-label">Vision Timeout (s)</label>
+              <input id="srv-vision-timeout" type="number" step="1" min="5" max="150" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="srv-history-cap" class="field-label">History Msgs</label>
+              <input id="srv-history-cap" type="number" min="5" max="300" class="search-input-box w-full">
+            </div>
+          </div>
+
+          <div class="bench-row">
+            <label class="checkbox-inline">
+              <input id="srv-reaction-enabled" type="checkbox">
+              <span>Auto-Reactions Classifier</span>
+            </label>
+            <div class="row-sm">
+              <label for="srv-reaction-cooldown" class="field-label">Cooldown (s)</label>
+              <input id="srv-reaction-cooldown" type="number" min="5" max="3600" class="search-input-box input-emoji">
+            </div>
+          </div>
+
+          <div>
+            <span class="field-label">Server Fallback Order</span>
+            <div id="srv-fallbacks-list" class="chain-list mt-xs"></div>
+            <div class="row-sm mt-xs">
+              <select id="srv-fallback-add-select" class="filter-select flex-1 font-mono"></select>
+              <button id="srv-fallback-add-btn" type="button" class="ghost btn-sm">Add Fallback</button>
+            </div>
+          </div>
+
+          <div>
+            <label for="srv-extra-instructions" class="field-label">Server Extra Instructions (appended)</label>
+            <textarea id="srv-extra-instructions" rows="3" class="w-full bench-textarea" placeholder="Extra server vibe, rules, or personality tweaks appended to prompt..."></textarea>
+          </div>
+
+          <div>
+            <label for="srv-persona-override" class="field-label">Server Full Persona Override (optional)</label>
+            <textarea id="srv-persona-override" rows="4" class="w-full bench-textarea" placeholder="Leave blank to keep default xo server personality, or paste a full custom identity/personality block..."></textarea>
+          </div>
+
+          <div class="row-wrap-md">
+            <button id="srv-reset-btn" type="button" class="ghost btn-sm text-danger">Reset Server Defaults</button>
+            <button id="srv-save-btn" type="button" class="btn btn-action">Save Server AI</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- DM AI COLUMN -->
+      <div class="card">
+        <div class="card-highlight"></div>
+        <div class="stat-label">
+          <span>DM AI (Direct Messages)</span>
+          <label class="checkbox-inline">
+            <input id="dm-enabled" type="checkbox">
+            <span>Enabled</span>
+          </label>
+        </div>
+
+        <div class="col-gap-md">
+          <div>
+            <label for="dm-primary-model" class="field-label">Active DM Model</label>
+            <select id="dm-primary-model" class="filter-select w-full mt-xs font-mono"></select>
+          </div>
+
+          <div class="bench-row">
+            <div class="bench-field bench-field-num">
+              <label for="dm-temp" class="field-label">Temp</label>
+              <input id="dm-temp" type="number" step="0.05" min="0" max="2" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="dm-top-p" class="field-label">Top-P</label>
+              <input id="dm-top-p" type="number" step="0.05" min="0.05" max="1" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="dm-max-tokens" class="field-label">Max Tokens</label>
+              <input id="dm-max-tokens" type="number" min="32" max="4096" class="search-input-box w-full">
+            </div>
+          </div>
+
+          <div class="bench-row">
+            <div class="bench-field bench-field-num">
+              <label for="dm-timeout" class="field-label">Timeout (s)</label>
+              <input id="dm-timeout" type="number" step="1" min="5" max="120" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="dm-vision-timeout" class="field-label">Vision Timeout (s)</label>
+              <input id="dm-vision-timeout" type="number" step="1" min="5" max="150" class="search-input-box w-full">
+            </div>
+            <div class="bench-field bench-field-num">
+              <label for="dm-history-cap" class="field-label">History Msgs</label>
+              <input id="dm-history-cap" type="number" min="5" max="300" class="search-input-box w-full">
+            </div>
+          </div>
+
+          <div>
+            <span class="field-label">DM Fallback Order</span>
+            <div id="dm-fallbacks-list" class="chain-list mt-xs"></div>
+            <div class="row-sm mt-xs">
+              <select id="dm-fallback-add-select" class="filter-select flex-1 font-mono"></select>
+              <button id="dm-fallback-add-btn" type="button" class="ghost btn-sm">Add Fallback</button>
+            </div>
+          </div>
+
+          <div>
+            <label for="dm-extra-instructions" class="field-label">DM Extra Instructions (appended)</label>
+            <textarea id="dm-extra-instructions" rows="3" class="w-full bench-textarea" placeholder="Extra DM instructions or tone adjustments appended to prompt..."></textarea>
+          </div>
+
+          <div>
+            <label for="dm-persona-override" class="field-label">DM Full Persona Override (optional)</label>
+            <textarea id="dm-persona-override" rows="4" class="w-full bench-textarea" placeholder="Leave blank to keep default xo DM personality, or paste a full custom DM persona block..."></textarea>
+          </div>
+
+          <div class="row-wrap-md">
+            <button id="dm-reset-btn" type="button" class="ghost btn-sm text-danger">Reset DM Defaults</button>
+            <button id="dm-save-btn" type="button" class="btn btn-action">Save DM AI</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Shared Vision Pool, Tools & Memory Budget -->
+    <div class="card mt-md">
+      <div class="card-highlight"></div>
+      <div class="stat-label">
+        <span>Shared Vision Routing, Tools &amp; Context Budget</span>
+        <button id="shared-save-btn" type="button" class="btn btn-md">Save Shared Settings</button>
+      </div>
+
+      <div class="studio-split-grid mt-sm">
+        <div>
+          <span class="field-label">Vision Fallback Pool (when images sent to text-only model)</span>
+          <div id="vision-models-list" class="chain-list mt-xs"></div>
+          <div class="row-sm mt-xs">
+            <select id="vision-add-select" class="filter-select flex-1 font-mono"></select>
+            <button id="vision-add-btn" type="button" class="ghost btn-sm">Add Vision</button>
+          </div>
+        </div>
+
+        <div class="col-gap-md">
+          <div>
+            <span class="field-label">Enabled AI Tools</span>
+            <div id="tools-toggle-grid" class="tools-grid mt-xs"></div>
+          </div>
+          <div>
+            <label for="history-token-budget" class="field-label">History Token Budget</label>
+            <input id="history-token-budget" type="number" min="4000" max="400000" step="1000" class="search-input-box input-grow-max mt-xs">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bot Roster Manager -->
+    <div class="section-title row-wrap-md">
+      <span>Bot Model Roster <span id="roster-count-pill" class="pill">{{ ai_config.roster|length }} models</span></span>
+    </div>
+
+    <div class="card card-spaced">
+      <div class="stat-label">Register Any Model Manually (or click "+ Roster" in Test &amp; /models Catalog)</div>
+      <form id="roster-add-form" class="row-wrap mt-sm">
+        <select id="roster-add-provider" class="filter-select"></select>
+        <input id="roster-add-id" class="search-input-box input-grow-sm font-mono" placeholder="Model ID (e.g. minimax/minimax-m4)" required>
+        <input id="roster-add-name" class="search-input-box input-grow-sm" placeholder="Display Name (optional)">
+        <label class="checkbox-inline">
+          <input id="roster-add-vision" type="checkbox">
+          <span>Vision</span>
+        </label>
+        <label class="checkbox-inline">
+          <input id="roster-add-tools" type="checkbox" checked>
+          <span>Tools</span>
+        </label>
+        <button type="submit" class="btn btn-action">Add to Bot</button>
+      </form>
+    </div>
+
+    <div class="table-container">
+      <table id="roster-table">
+        <thead>
+          <tr>
+            <th>Model ID</th>
+            <th>Provider</th>
+            <th>Capabilities</th>
+            <th>Active Role</th>
+            <th class="th-action-wide">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="roster-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ══ SUBTAB 3: APIs & KEYS MANAGER ═══════════════════════ -->
+  <div class="subtab-panel is-hidden" id="subtab-providers">
+    <div class="providers-manager-grid" id="providers-manager-grid"></div>
+
+    <div class="card mt-md">
+      <div class="card-highlight"></div>
+      <div class="stat-label">Add New OpenAI-Compatible API</div>
+      <p class="text-s3 fs-125 mb-sm">Connect any provider exposing <code>/models</code> and <code>/chat/completions</code> over HTTPS (keys stay encrypted on server and are never exposed back to the browser).</p>
+      <form id="custom-provider-form" class="col-gap-md">
+        <div class="bench-row">
+          <div class="bench-field bench-field-provider">
+            <label for="cp-id" class="field-label">Provider Slug ID</label>
+            <input id="cp-id" class="search-input-box w-full font-mono" placeholder="e.g. mistral or deepseek" pattern="[a-z0-9][a-z0-9_-]{1,31}" required>
+          </div>
+          <div class="bench-field bench-field-provider">
+            <label for="cp-name" class="field-label">Display Name</label>
+            <input id="cp-name" class="search-input-box w-full" placeholder="e.g. Mistral AI" required>
+          </div>
+          <div class="bench-field bench-field-model">
+            <label for="cp-url" class="field-label">Base URL (HTTPS ending before /models)</label>
+            <input id="cp-url" type="url" class="search-input-box w-full font-mono" placeholder="https://api.mistral.ai/v1" required>
+          </div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-field bench-field-model">
+            <label for="cp-key" class="field-label">API Key</label>
+            <input id="cp-key" type="password" class="search-input-box w-full font-mono" placeholder="Paste API key..." autocomplete="off" required>
+          </div>
+          <div class="bench-field bench-field-model">
+            <label for="cp-note" class="field-label">Note (optional)</label>
+            <input id="cp-note" class="search-input-box w-full" placeholder="e.g. free tier · fast tool calling">
+          </div>
+        </div>
+        <div class="row-wrap-md">
+          <span class="text-s3 fs-12">Validated against SSRF (public HTTPS hosts only). Applied live immediately.</span>
+          <button type="submit" class="btn btn-action">Add API &amp; Pull /models</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

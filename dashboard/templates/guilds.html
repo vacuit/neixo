@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Servers{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Connected Servers</h1>
+  <p class="page-subtitle">{{ rows|length }} total guilds with active bot integration</p>
+</div>
+
+<div class="search-bar">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--s3)" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+  <input id="table-search" class="search-input" placeholder="Search servers by name or ID...">
+</div>
+
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th class="th-icon">Icon</th>
+        <th>Server Name</th>
+        <th>Server ID</th>
+        <th>Members</th>
+        <th>Status</th>
+        <th class="text-right">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for g in rows %}
+      <tr>
+        <td class="th-icon">
+          {% if g.icon %}
+          <img src="{{ g.icon }}" alt="icon" class="guild-icon">
+          {% else %}
+          <div class="guild-icon-placeholder">{{ g.name[:2]|upper }}</div>
+          {% endif %}
+        </td>
+        <td class="fw-600 text-s0">{{ g.name }}</td>
+        <td><code>{{ g.id }}</code></td>
+        <td>
+          <span class="pill tnum">
+            {{ "{:,}".format(g.members) }}
+          </span>
+        </td>
+        <td>
+          {% if g.approved %}
+          <span class="pill ok pill-sm">approved</span>
+          {% else %}
+          <span class="pill off pill-sm">pending</span>
+          {% endif %}
+        </td>
+        <td class="text-right">
+          <a href="/guilds/{{ g.id }}" class="ghost btn-nav">Manage →</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Overview</h1>
+  <p class="page-subtitle">Live system telemetry & active bot instances</p>
+</div>
+
+<!-- 6-Tile Live Metrics Grid -->
+<div class="grid-stats">
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Latency <span class="ping-dot"></span></div>
+    <div class="stat-value" id="stat-latency">{{ stats.latency_ms }}ms</div>
+    <div class="stat-sub">gateway websocket</div>
+  </div>
+
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Memory</div>
+    <div class="stat-value" id="stat-memory">{{ stats.rss_mb }}MB</div>
+    <div class="stat-sub">resident set size</div>
+  </div>
+
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Uptime</div>
+    <div class="stat-value" id="stat-uptime">{{ stats.uptime_h }}h</div>
+    <div class="stat-sub">current process</div>
+  </div>
+
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Guilds</div>
+    <div class="stat-value" id="stat-guilds">{{ stats.guild_count }}</div>
+    <div class="stat-sub">connected servers</div>
+  </div>
+
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Members</div>
+    <div class="stat-value" id="stat-members">{{ "{:,}".format(stats.member_total) }}</div>
+    <div class="stat-sub">total user reach</div>
+  </div>
+
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Voice Clients</div>
+    <div class="stat-value" id="stat-voice">{{ stats.voice_count }}</div>
+    <div class="stat-sub">active audio channels</div>
+  </div>
+</div>
+
+<!-- Active Music Players Section -->
+<h2 class="section-title">Active Music Playback</h2>
+<div id="active-music-section">
+  {% if stats.active_music %}
+  <div class="music-grid">
+    {% for p in stats.active_music %}
+    <div class="music-card">
+      <div class="card-highlight"></div>
+      {% if p.artwork %}
+      <img class="music-art" src="{{ p.artwork }}" alt="art">
+      {% else %}
+      <div class="music-art"></div>
+      {% endif %}
+      <div class="music-info">
+        <div class="music-title" title="{{ p.title }}">{{ p.title }}</div>
+        <div class="music-author" title="{{ p.author }}">{{ p.author }}</div>
+        <div class="music-meta">
+          <span class="music-guild">{{ p.guild_name }}</span>
+          <span>{{ p.channel_name }}</span>
+          {% if p.paused %}
+          <span class="pill off">paused</span>
+          {% else %}
+          <span class="pill ok">playing</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="sub empty-note">No active voice playback at the moment.</p>
+  {% endif %}
+</div>
+
+<!-- Lavalink Nodes Table -->
+<h2 class="section-title">Lavalink Audio Nodes</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th>Node Identifier</th>
+        <th>Status</th>
+        <th>Active Players</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for n in stats.lavalink %}
+      <tr>
+        <td class="fw-500">{{ n.name }}</td>
+        <td>
+          <span class="pill {{ 'ok' if n.available else 'off' }}">
+            <span class="ping-dot {{ 'ok' if n.available else 'off' }}"></span>
+            {{ 'connected' if n.available else 'disconnected' }}
+          </span>
+        </td>
+        <td>{{ n.players }}</td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="3" class="empty-cell-lg">No Lavalink audio nodes registered</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<!-- Loaded Cogs Matrix -->
+<h2 class="section-title">Registered Extensions & Cogs</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th>Extension Name</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in stats.cogs %}
+      <tr>
+        <td><code>{{ c.name }}</code></td>
+        <td>
+          <span class="pill {{ 'ok' if c.loaded else 'off' }}">
+            {{ 'loaded' if c.loaded else 'unloaded' }}
+          </span>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,95 @@
+neixoname = "Neixo"
+embedcolor = "0x000000"
+primary_guild_id = 0
+
+[neixoemojis]
+check = "<:7079verifiedblacksimplified:1555530509629652993>"
+cross = "<:00_bcross:1555530525299445863>"
+error = "<:Death:1555530536351694898>"
+search = "<:MekoSearch:1555530547395174411>"
+category = "<:Category:1555530558111486003>"
+utility = "<:MekoUtility:1555530569255755777>"
+music = "<:musicmoji:1555530579875733524>"
+cd = "<:02_Bblack:1555530590567141418>"
+clock = "<:Clock:1555530601833168928>"
+user = "<:user:1555530614415954000>"
+home = "<:MekoHome:1555530626856259614>"
+autoplay = "<:autoplay:1555530643784335461>"
+ping = "<:MekoPing:1555530655029526588>"
+rightarrow = "→"
+leftarrow = "<a:BlackStar:1555530675950452736>"
+love = "<a:emoji_44:1555530686700589118>"
+pinklotus = "<:pinklotus:1263556545686405170>"
+redlotus = "<:redlotus:1263556248310386800>"
+
+# ── Custom GIFs ──────────────────────────────────────────────
+# Add your own gif URLs per emotion/category.
+# The AI will pick from these FIRST (instant, no scraping needed).
+# Add as many links as you want per category — it picks randomly.
+
+[gifs.happy]
+links = [
+    "https://tenor.com/view/anime-girl-happy-gif-17569687980361230361"
+]
+
+[gifs.sad]
+links = [
+    "https://tenor.com/view/bocchi-the-rock-anime-sad-gif-27615865",
+    "https://tenor.com/view/sad-anime-girl-teary-eyed-cute-gif-1741911582653475332",
+]
+
+[gifs.angry]
+links = [
+    "https://tenor.com/view/ram-re-zero-downlook-disgusted-anime-gif-16841200256546358049",
+    "https://tenor.com/view/angry-mad-trigger-anime-gif-18499756",
+]
+
+[gifs.shocked]
+links = [
+    "https://tenor.com/view/k-on-gif-7725079966726728974",
+    "https://tenor.com/view/esiledoodles-esiledoodles-cora-esile-esiledoodles-deadpan-anime-gif-15216314118662597519",
+    "https://tenor.com/view/marin-kitagawa-sono-bisque-doll-cute-marin-kitagawa-my-dress-up-darling-anime-girl-gif-12853739934995332113",
+    "https://tenor.com/view/sousou-no-frieren-frieren-beyond-journey-frieren-anime-frieren-book-drop-book-dropping-gif-5586080115796339217",
+    "https://tenor.com/view/flcl-mamimi-aaahhh-wtf-shocked-gif-24981847",
+    "https://tenor.com/view/nichijou-hakase-shinonome-shocked-anime-surprised-gif-21124329",
+]
+
+[gifs.shy]
+links = [
+    "https://tenor.com/view/yoru-no-kurage-wa-oyogenai-anime-shake-head-anime-no-shy-anime-takanashi-gif-2557703020205130567"
+]
+
+[gifs.love]
+links = [
+    "https://tenor.com/view/pink-hair-anime-anime-girl-hearts-love-gif-16461481851479870830",
+    "https://tenor.com/view/my-dress-up-darling-anime-love-marin-kitagawa-gif-25055013",
+]
+
+[gifs.laugh]
+links = [
+    "https://tenor.com/view/shikimori-shikimoris-not-just-cute-shikimoris-not-just-a-cutie-anime-anime-anime-girl-gif-26002808"
+]
+
+[gifs.cry]
+links = [
+    "https://tenor.com/view/bocchi-the-rock-crying-crying-girl-crying-anime-crying-anime-girl-gif-4473502144398719776",
+    "https://tenor.com/view/k-on-anime-crying-anime-girl-crying-anime-gif-13169278634449647712",
+    "https://tenor.com/view/my-dress-up-darling-my-dress-up-darling-s2-my-dress-up-darling-season-2-oceanicsx0-sono-bisque-doll-wa-koi-wo-suru-gif-12539583238573371058",
+]
+
+[gifs.dance]
+links = [
+    "https://tenor.com/view/bocchi-the-rock-bocchi-bocchi-dance-anime-dance-anime-cute-dance-gif-8640564821222907754",
+    "https://tenor.com/view/dancing-cat-dancing-kitten-60fps-boogie-cat-gif-24303276",
+]
+
+[gifs.hmph]
+links = [
+    "https://tenor.com/view/mao-amatsuka-gjbu-gjclub-pout-sad-gif-7840065060810181648",
+    "https://tenor.com/view/anime-pout-mad-angry-i-dont-wanna-gif-17112834",
+]
+
+[gifs.tch]
+links = [
+    "https://tenor.com/view/suou-yuki-roshidere-sister-suou-yuki-gif-1663464780068510263"
+]

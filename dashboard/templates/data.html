@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Data Store{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Global Data Store</h1>
+  <p class="page-subtitle">Leaderboard aggregates, leveling XP editor, active giveaways & reminders</p>
+</div>
+
+<div class="search-bar">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--s3)" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+  <input id="table-search" class="search-input" placeholder="Search leaderboard records by username or user ID...">
+</div>
+
+<h2 class="section-title">Leveling XP Leaderboard & Editor</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th class="th-idx">#</th>
+        <th>Member</th>
+        <th>Server ID</th>
+        <th>Current XP</th>
+        <th class="text-right">Quick Adjust</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td class="fw-600">{{ r.display }} <span class="text-s3 fw-400">{{ r.handle }}</span> <code>{{ r.user_id }}</code></td>
+        <td><code>{{ r.guild_id or 'global' }}</code></td>
+        <td>
+          <span class="pill tnum">{{ "{:,}".format(r.value) }} XP</span>
+          {% if r.level is defined %}<span class="pill pill-sm text-s3">lv {{ r.level }}</span>{% endif %}
+        </td>
+        <td class="text-right">
+          <form class="inline-form" method="post" action="/data/xp">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="user_id" value="{{ r.user_id }}">
+            <input type="hidden" name="guild_id" value="{{ r.guild_id if r.guild_id is defined else '' }}">
+            <input name="xp" value="{{ r.value }}" size="8" class="input-compact">
+            <button class="btn btn-save">Save</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="empty-cell">No XP data available</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Voice Time Leaderboard</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th class="th-idx">#</th><th>Member</th><th>Duration</th></tr>
+    </thead>
+    <tbody>
+      {% for r in vc_rows %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td class="fw-600">{{ r.display }} <span class="text-s3 fw-400">{{ r.handle }}</span></td>
+        <td><span class="pill">{{ r.pretty }}</span></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="empty-cell">No voice records</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Active Giveaways</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th>Prize Title</th><th>Guild ID</th><th>Status</th><th>End Date</th></tr>
+    </thead>
+    <tbody>
+      {% for g in giveaways %}
+      <tr>
+        <td class="fw-600">{{ g.prize }}</td>
+        <td><code>{{ g.guild_id }}</code></td>
+        <td><span class="pill {{ 'off' if g.ended else 'ok' }}">{{ 'ended' if g.ended else 'live' }}</span></td>
+        <td><code>{{ g.end_iso[:16] }}</code></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="empty-cell">No giveaways scheduled</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Scheduled Reminders</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th>User ID</th><th>Reminder Note</th><th>Trigger Time</th></tr>
+    </thead>
+    <tbody>
+      {% for r in reminders %}
+      <tr>
+        <td><code>{{ r.user_id }}</code></td>
+        <td>{{ r.text[:80] }}</td>
+        <td><code>{{ r.trigger_iso[:16] }}</code></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="empty-cell">No active reminders</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

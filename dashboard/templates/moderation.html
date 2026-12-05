@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Moderation{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Moderation Studio</h1>
+  <p class="page-subtitle">Global warning records & anonymous confessions · all actions audited</p>
+</div>
+
+<div class="search-bar">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--s3)" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+  <input id="table-search" class="search-input" placeholder="Filter moderation records by user ID, author, reason, or guild...">
+</div>
+
+<h2 class="section-title">All Guild Warnings <span class="pill">{{ warn_rows|length }}</span></h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th>Server</th>
+        <th>User ID</th>
+        <th>Infraction Reason</th>
+        <th>Date</th>
+        <th class="text-right">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for w in warn_rows %}
+      <tr>
+        <td class="fw-600">{{ w.guild_name if w.guild_name is defined else names.get(w.guild_id|int, w.guild_id) }}</td>
+        <td><code>{{ w.user_id }}</code></td>
+        <td>{{ w.reason }}</td>
+        <td><code>{{ w.when[:10] }}</code></td>
+        <td class="text-right">
+          <form class="inline-form" method="post" action="/moderation/warns/delete">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="guild_id" value="{{ w.guild_id }}">
+            <input type="hidden" name="user_id" value="{{ w.user_id }}">
+            <input type="hidden" name="idx" value="{{ w.idx }}">
+            <button class="btn danger btn-save">Revoke</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="5" class="empty-cell-lg">No recorded warnings across servers</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Confessions Stream <span class="pill">{{ conf_rows|length }}</span></h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th>Server</th>
+        <th>Author</th>
+        <th>Confession Content</th>
+        <th>Replies</th>
+        <th>Timestamp</th>
+        <th class="text-right">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for cf in conf_rows %}
+      <tr>
+        <td class="fw-600">{{ cf.guild_name }}</td>
+        <td>
+          <div class="col">
+            <span class="fw-600">{{ cf.author_display }}</span>
+            <code class="fs-11 text-s3">{{ cf.author_handle }} ({{ cf.user_id }})</code>
+          </div>
+        </td>
+        <td class="truncate-cell" title="{{ cf.text }}">{{ cf.text }}</td>
+        <td><span class="pill">{{ cf.replies }}</span></td>
+        <td><code>{{ cf.when[:10] }}</code></td>
+        <td class="text-right">
+          <form class="inline-form" method="post" action="/moderation/confessions/delete">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="key" value="{{ cf.key }}">
+            <button class="btn danger btn-save">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="6" class="empty-cell-lg">No confessions found</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

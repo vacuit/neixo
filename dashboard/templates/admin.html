@@ -1,0 +1,327 @@
+{% extends "base.html" %}
+{% block title %}Admin Control{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Admin Control Studio</h1>
+  <p class="page-subtitle">Bot identity, RPC status cycler, dynamic cog & command studio, custom aliases, live stream & process restart</p>
+</div>
+
+<!-- Quick Action & Maintenance Bar -->
+<div class="quick-bar">
+  <div class="card card-row-grow">
+    <div class="row-md">
+      <span class="badge-status {{ 'badge-disabled' if maintenance_mode else 'badge-loaded' }}">
+        {{ 'Maintenance Active' if maintenance_mode else 'Live Normal' }}
+      </span>
+      <span class="text-s3 fs-125">
+        {{ 'Only creator & admins can run commands' if maintenance_mode else 'All server commands operational' }}
+      </span>
+    </div>
+    <form class="inline-form" method="post" action="/admin/maintenance">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="{{ 'btn danger' if not maintenance_mode else 'btn' }} btn-md">
+        {{ 'Enable Maintenance' if not maintenance_mode else 'Disable Maintenance' }}
+      </button>
+    </form>
+  </div>
+
+  <div class="card card-row">
+    <div class="col">
+      <span class="eyebrow">Hot Reload</span>
+      <span class="text-s3 fs-115">Reload all loaded cogs in memory</span>
+    </div>
+    <form class="inline-form" method="post" action="/admin/cogs/reload-all" data-confirm="Reload all active cog extensions now?">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-md-wide">Reload All Cogs</button>
+    </form>
+  </div>
+</div>
+
+<!-- Top Command Telemetry -->
+{% if top_commands %}
+<h2 class="section-title">Command Telemetry <span class="pill">Top Executions</span></h2>
+<div class="grid-stats grid-stats-sm">
+  {% for tc in top_commands[:6] %}
+  <div class="card stat-card card-compact">
+    <div class="stat-label">.{{ tc.name }}</div>
+    <div class="stat-value stat-value-sm">{{ tc.count }}</div>
+    <div class="stat-sub">invocations</div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<!-- Dynamic Extension / Cog Matrix -->
+<div id="cogs-section">
+  <div class="section-title">
+    <span>Extension / Cog Matrix <span class="pill">{{ all_cogs|length }} discovered · {{ exts|length }} loaded</span></span>
+    <input id="cog-search" class="search-input-box input-search-sm" placeholder="Filter cogs...">
+  </div>
+  <div class="table-container">
+    <table id="cogs-table">
+      <thead>
+        <tr>
+          <th>Extension Path</th>
+          <th class="th-status">Status</th>
+          <th class="th-count">Commands</th>
+          <th class="text-right">Controls</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in all_cogs %}
+        <tr>
+          <td><code>{{ c.ext }}</code></td>
+          <td>
+            {% if c.disabled %}
+            <span class="badge-status badge-disabled">disabled</span>
+            {% elif c.loaded %}
+            <span class="badge-status badge-loaded">loaded</span>
+            {% else %}
+            <span class="badge-status badge-unloaded">unloaded</span>
+            {% endif %}
+          </td>
+          <td class="td-center">{{ c.cmd_count }}</td>
+          <td class="text-right">
+            {% if c.loaded %}
+            <form class="inline-form" method="post" action="/admin/cogs">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="ext" value="{{ c.ext }}">
+              <input type="hidden" name="action" value="reload">
+              <button class="btn btn-sm">Reload</button>
+            </form>
+            <form class="inline-form inline-form-gap" method="post" action="/admin/cogs">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="ext" value="{{ c.ext }}">
+              <input type="hidden" name="action" value="unload">
+              <button class="ghost btn-sm">Unload</button>
+            </form>
+            {% else %}
+            <form class="inline-form" method="post" action="/admin/cogs">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="ext" value="{{ c.ext }}">
+              <input type="hidden" name="action" value="load">
+              <button class="btn btn-sm-wide">Load</button>
+            </form>
+            {% endif %}
+
+            <form class="inline-form inline-form-gap-md" method="post" action="/admin/cogs/toggle-persist">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="ext" value="{{ c.ext }}">
+              <button class="ghost btn-sm-tight {{ 'text-ok' if c.disabled else 'text-danger' }}">
+                {{ 'Enable Startup' if c.disabled else 'Disable Startup' }}
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="empty-cell">No extensions found</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Command & Alias Studio -->
+<div id="commands-studio" class="section-mt">
+  <div class="section-title">
+    <span>Command & Alias Studio <span class="pill">{{ commands|length }} registered · {{ custom_aliases|length }} custom aliases</span></span>
+  </div>
+
+  <!-- Custom Alias Creator Card -->
+  <div class="card card-spaced">
+    <div class="stat-label">Create Custom Command Alias</div>
+    <form method="post" action="/admin/aliases/add" class="row-wrap mt-sm">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input name="new_alias" class="search-input-box input-grow-sm" placeholder="New Alias (e.g. ttt)" required>
+      <input name="target" class="search-input-box input-grow-sm" placeholder="Target Command (e.g. tictactoe)" required>
+      <button class="btn btn-action-lg">Bind Custom Alias</button>
+    </form>
+  </div>
+
+  <!-- Search & Filter Controls -->
+  <div class="toolbar">
+    <input id="command-search" class="search-input-box input-grow-md" placeholder="Search commands, aliases, cog, description...">
+    <select id="command-status-filter" class="filter-select">
+      <option value="all">All Commands</option>
+      <option value="enabled">Enabled Only</option>
+      <option value="disabled">Disabled Only</option>
+      <option value="aliases">Has Aliases</option>
+    </select>
+  </div>
+
+  <!-- Commands Table -->
+  <div class="table-container">
+    <table id="commands-table">
+      <thead>
+        <tr>
+          <th class="th-cmd">Command</th>
+          <th class="th-cog">Cog</th>
+          <th>Description</th>
+          <th class="th-aliases">Aliases</th>
+          <th class="th-action">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for cmd in commands %}
+        <tr data-enabled="{{ 'true' if cmd.enabled else 'false' }}" data-aliases="{{ 'true' if cmd.builtin_aliases or cmd.custom_aliases else 'false' }}">
+          <td>
+            {% if cmd.is_sub %}
+            <div class="row-sm">
+              <span class="alias-pill alias-sub-badge">sub</span>
+              <code class="fw-600 {{ 'text-s0' if cmd.enabled else 'text-danger' }}">.{{ cmd.qualified_name }}</code>
+            </div>
+            {% else %}
+            <code class="fw-600 {{ 'text-s0' if cmd.enabled else 'text-danger' }}">.{{ cmd.qualified_name }}</code>
+            {% endif %}
+          </td>
+          <td><span class="fs-115 text-s3">{{ cmd.cog_name }}</span></td>
+          <td class="text-s2 fs-125">{{ cmd.description[:80] }}{% if cmd.description|length > 80 %}...{% endif %}</td>
+          <td>
+            <div class="alias-pill-group">
+              {% for a in cmd.builtin_aliases %}
+              <span class="alias-pill" title="Built-in alias">.{{ a }}</span>
+              {% endfor %}
+              {% for a in cmd.custom_aliases %}
+              <span class="alias-pill custom" title="Custom alias">
+                .{{ a }}
+                <form class="inline-form" method="post" action="/admin/aliases/del">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <input type="hidden" name="alias" value="{{ a }}">
+                  <button class="alias-del-btn" title="Remove alias">×</button>
+                </form>
+              </span>
+              {% endfor %}
+              {% if not cmd.builtin_aliases and not cmd.custom_aliases %}
+              <span class="text-s4 fs-115">—</span>
+              {% endif %}
+            </div>
+          </td>
+          <td class="text-right">
+            <form class="inline-form" method="post" action="/admin/commands/toggle">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="name" value="{{ cmd.qualified_name }}">
+              <button class="{{ 'ghost' if cmd.enabled else 'btn' }} btn-sm {{ 'text-danger' if cmd.enabled else 'text-ok' }}">
+                {{ 'Disable' if cmd.enabled else 'Enable' }}
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty-cell">No commands registered</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Bot Identity Studio -->
+<h2 class="section-title section-mt" id="identity-section">Bot Identity <span class="pill">{{ bot_name }}</span></h2>
+<div class="grid-stats grid-stats-lg">
+  <!-- Avatar Card -->
+  <div class="card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Bot Avatar</div>
+    {% if avatar_url %}
+    <img src="{{ avatar_url }}" alt="avatar" class="avatar-preview">
+    {% endif %}
+    <form method="post" action="/admin/pfp" class="col-gap-sm">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input name="url" placeholder="Image URL (or: reset)">
+      <button class="btn">Update Avatar</button>
+    </form>
+  </div>
+
+  <!-- Banner Card -->
+  <div class="card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Profile Banner</div>
+    {% if banner_url %}
+    <img src="{{ banner_url }}" alt="banner" class="banner-preview">
+    {% else %}
+    <div class="banner-placeholder">No Banner Configured</div>
+    {% endif %}
+    <form method="post" action="/admin/banner" class="col-gap-sm">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input name="url" placeholder="Banner Image URL (or: reset)">
+      <button class="btn">Update Banner</button>
+    </form>
+  </div>
+
+  <!-- Username & Restart -->
+  <div class="card col-between">
+    <div class="card-highlight"></div>
+    <div>
+      <div class="stat-label">Bot Username</div>
+      <form method="post" action="/admin/botname" class="col-gap-sm mt-md">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input name="name" value="{{ bot_name }}" placeholder="New username (2-32)">
+        <button class="btn">Rename Bot</button>
+      </form>
+    </div>
+
+    <div class="divider-top">
+      <div class="stat-label stat-label-danger">Process Control</div>
+      <form method="post" action="/admin/restart" data-confirm="Restart the neixo bot process now?" class="mt-xs">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn danger w-full">Restart Process (PM2)</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- RPC Cycler -->
+<h2 class="section-title">Presence & RPC Cycler <span class="pill">{{ rpc_entries|length }}/5 active · {{ rpc_interval }}s interval</span></h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th class="th-idx">#</th>
+        <th>Status Text</th>
+        <th>Emoji Symbol</th>
+        <th class="text-right">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in rpc_entries %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td class="fw-600 text-s0">{{ e.name }}</td>
+        <td>{{ e.emoji or "—" }}</td>
+        <td class="text-right">
+          <form class="inline-form" method="post" action="/admin/rpc/del">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="index" value="{{ loop.index }}">
+            <button class="ghost btn-sm text-danger">Remove</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="empty-cell">No rotating presence entries (using default status)</td></tr>
+      {% endfor %}
+      <tr>
+        <td colspan="4" class="table-footer-row">
+          <div class="row-wrap-md">
+            <form class="inline-form row-grow-sm" method="post" action="/admin/rpc/add">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input name="text" placeholder="Status description" class="flex-1">
+              <input name="emoji" placeholder="Emoji" class="input-emoji">
+              <button class="btn btn-action">Add Status</button>
+            </form>
+
+            <form class="inline-form row-gap-sm" method="post" action="/admin/rpc/interval">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <span class="text-s3 fs-12">Interval:</span>
+              <input name="seconds" value="{{ rpc_interval }}" class="input-interval">
+              <button class="ghost btn-action-sm">Apply</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- Live Console Stream -->
+<h2 class="section-title" id="logs-section">Real-Time Console Stream</h2>
+<pre class="logs" id="logs">Connecting to live console log stream...</pre>
+{% endblock %}

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#060608">
+  <title>Login · neixo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css?v=4">
+</head>
+<body class="login-page">
+  <canvas id="starfield-canvas"></canvas>
+  <div class="ambient-glow"></div>
+
+  <div class="card login-card">
+    <div class="card-highlight"></div>
+    <div class="brand login-brand">xo<span>.</span></div>
+    
+    {% if configured %}
+      <p class="login-sub">Admin access only · authenticates via Discord OAuth2</p>
+      <a class="btn btn-lg" href="/login?go=1">Login with Discord</a>
+    {% else %}
+      <p class="login-sub-tight">Dashboard OAuth is not configured yet.</p>
+      <p class="login-hint">Set <code>DISCORD_CLIENT_ID</code> and <code>OAUTH_REDIRECT_URI</code> in <code>.env</code>.</p>
+    {% endif %}
+  </div>
+
+  <script src="/static/app.js?v=4" defer></script>
+</body>
+</html>

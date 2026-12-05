@@ -1,0 +1,73 @@
+# Compiled Python files
+*.pyc
+__pycache__/
+
+# Virtual environments
+venv/
+.venv/
+.env
+.env.local
+*.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Dependencies
+node_modules/
+
+# Coverage reports
+.coverage
+coverage/
+htmlcov/
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*.tmp
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+dist/
+build/
+target/
+.mypy_cache/
+.pytest_cache/
+.audit/
+print_all_help.py
+commands.json
+/lavalink
+
+# Database files
+*.db
+
+# Migrated legacy files
+data/*.migrated
+
+# AI runtime config (model selection, provider)
+data/ai_config.json
+
+# Graphify output
+graphify-out/
+
+# Python egg info
+*.egg-info/
+
+# Ruff cache
+.ruff_cache/
+
+# Runtime data
+/data/
+
+# Local agent/project rules & private assets
+GEMINI.md
+assets/*.png
+uv.lock
+
+# Legacy/agent artifacts
+.superpowers/

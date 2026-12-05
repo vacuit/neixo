@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+{% block title %}{{ g.name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div class="row-lg">
+    {% if g.icon %}
+    <img src="{{ g.icon.url }}" alt="icon" class="guild-header-icon">
+    {% endif %}
+    <div>
+      <div class="row">
+        <h1 class="page-title mb-0">{{ g.name }}</h1>
+        {% if is_approved %}
+        <span class="pill ok pill-sm">approved</span>
+        {% else %}
+        <span class="pill off pill-sm">pending approval</span>
+        {% endif %}
+      </div>
+      <p class="page-subtitle"><code>{{ g.id }}</code> · <a href="/guilds" class="ghost btn-xs">← All Servers</a></p>
+    </div>
+  </div>
+</div>
+
+<div class="grid-stats">
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Members</div>
+    <div class="stat-value">{{ "{:,}".format(g.member_count or 0) }}</div>
+    <div class="stat-sub">server population</div>
+  </div>
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Channels</div>
+    <div class="stat-value">{{ channel_count }}</div>
+    <div class="stat-sub">text & voice</div>
+  </div>
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Roles</div>
+    <div class="stat-value">{{ role_count }}</div>
+    <div class="stat-sub">configured roles</div>
+  </div>
+  <div class="card stat-card">
+    <div class="card-highlight"></div>
+    <div class="stat-label">Bot Joined</div>
+    <div class="stat-value stat-value-date">{{ g.me.joined_at.strftime('%Y-%m-%d') if g.me.joined_at else '?' }}</div>
+    <div class="stat-sub">tenure date</div>
+  </div>
+</div>
+
+<!-- Server Access Control -->
+<div class="card card-row card-access">
+  <div>
+    <div class="access-title">Command Access</div>
+    <div class="text-s3 fs-13">
+      {% if is_approved %}
+      Commands are active and enabled in this server.
+      {% else %}
+      Commands are currently locked in this server until approved by owner.
+      {% endif %}
+    </div>
+  </div>
+  <div>
+    <form class="inline-form" method="post" action="/guilds/{{ g.id }}/approval">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if is_approved %}
+      <input type="hidden" name="action" value="unapprove">
+      <button class="ghost btn-warn">Disable Commands</button>
+      {% else %}
+      <input type="hidden" name="action" value="approve">
+      <button class="btn btn-action">Approve Server</button>
+      {% endif %}
+    </form>
+  </div>
+</div>
+
+<!-- Whitelist & AI Channels -->
+<h2 class="section-title">Guild Whitelist</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th>User</th>
+        <th>User ID</th>
+        <th class="text-right">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for w in wl_view %}
+      <tr>
+        <td class="fw-600">{{ w.display }} <span class="text-s3 fw-400">{{ w.handle }}</span></td>
+        <td><code>{{ w.id }}</code></td>
+        <td class="text-right">
+          <form class="inline-form" method="post" action="/guilds/{{ g.id }}/whitelist/del">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="value" value="{{ w.id }}">
+            <button class="ghost btn-sm text-danger">Remove</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="3" class="empty-cell">Nobody currently whitelisted</td>
+      </tr>
+      {% endfor %}
+      <tr>
+        <td colspan="3" class="table-footer-row">
+          <form class="inline-form row" method="post" action="/guilds/{{ g.id }}/whitelist/add">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input name="value" placeholder="Enter Discord User ID to whitelist" class="input-grow-max">
+            <button class="btn btn-action">Add User</button>
+          </form>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">AI Chat Channels</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th>Channel Name</th>
+        <th>Channel ID</th>
+        <th class="text-right">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in ai_channels %}
+      <tr>
+        <td class="fw-600">{% if c.name %}#{{ c.name }}{% else %}<span class="text-s3">unknown/deleted</span>{% endif %}</td>
+        <td><code>{{ c.id }}</code></td>
+        <td class="text-right">
+          <form class="inline-form" method="post" action="/guilds/{{ g.id }}/ai_channels/del">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="value" value="{{ c.id }}">
+            <button class="ghost btn-sm text-danger">Remove</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="3" class="empty-cell">No AI chat channels configured</td>
+      </tr>
+      {% endfor %}
+      <tr>
+        <td colspan="3" class="table-footer-row">
+          <form class="inline-form row" method="post" action="/guilds/{{ g.id }}/ai_channels/add">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input name="value" placeholder="Enter Channel ID for AI chat" class="input-grow-max">
+            <button class="btn btn-action">Add Channel</button>
+          </form>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- Leaderboards -->
+<h2 class="section-title">Top Leveling XP</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th class="th-idx">#</th><th>Member</th><th>XP Points</th></tr>
+    </thead>
+    <tbody>
+      {% for r in xp_top %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td class="fw-600">{{ r.display }} <span class="text-s3 fw-400">{{ r.handle }}</span></td>
+        <td><span class="pill tnum">{{ "{:,}".format(r.value) }} XP</span></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="empty-cell">No leveling XP recorded</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Top Voice Time</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th class="th-idx">#</th><th>Member</th><th>Voice Duration</th></tr>
+    </thead>
+    <tbody>
+      {% for r in vc_top %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td class="fw-600">{{ r.display }} <span class="text-s3 fw-400">{{ r.handle }}</span></td>
+        <td><span class="pill">{{ r.pretty }}</span></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="empty-cell">No voice activity recorded</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Warnings <span class="pill">{{ warn_rows|length }}</span></h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th>Member</th><th>Reason</th><th>Date</th></tr>
+    </thead>
+    <tbody>
+      {% for w in warn_rows %}
+      <tr>
+        <td class="fw-600">{{ w.display }} <span class="text-s3 fw-400">{{ w.handle }}</span></td>
+        <td>{{ w.reason }}</td>
+        <td><code>{{ w.when }}</code></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="empty-cell">No warnings issued in this server</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Confessions <span class="pill">{{ conf_count }}</span></h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th>Confession Content</th><th>Timestamp</th></tr>
+    </thead>
+    <tbody>
+      {% for c in conf_latest %}
+      <tr>
+        <td>{{ c.text }}</td>
+        <td><code>{{ c.when }}</code></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="2" class="empty-cell">No confessions posted</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-title">Giveaways</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr><th>Prize</th><th>Status</th><th>End Date</th></tr>
+    </thead>
+    <tbody>
+      {% for gwa in giveaways %}
+      <tr>
+        <td class="fw-600">{{ gwa.prize }}</td>
+        <td>
+          <span class="pill {{ 'off' if gwa.ended else 'ok' }}">
+            {{ 'ended' if gwa.ended else 'active' }}
+          </span>
+        </td>
+        <td><code>{{ gwa.end_iso }}</code></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="empty-cell">No giveaways created</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<!-- Danger Zone -->
+<h2 class="section-title section-danger">Danger Zone</h2>
+<div class="card card-danger">
+  <div>
+    <div class="danger-title">Leave Server</div>
+    <div class="text-s3 fs-125">Have the bot disconnect and leave <strong>{{ g.name }}</strong>. All bot operations in this server will cease immediately.</div>
+  </div>
+  <form method="post" action="/guilds/{{ g.id }}/leave" data-confirm="Are you sure you want the bot to leave {{ g.name }}? This cannot be undone.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn danger btn-action-danger">Leave Server</button>
+  </form>
+</div>
+{% endblock %}

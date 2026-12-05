@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="dashboard/static/icon.png" alt="neixo" width="84" height="84">
+
 <h1>neixo.</h1>
 
 <p>

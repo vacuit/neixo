@@ -223,6 +223,8 @@
     <div class="stat-label">Bot Avatar</div>
     {% if avatar_url %}
     <img src="{{ avatar_url }}" alt="avatar" class="avatar-preview">
+    {% else %}
+    <img src="/static/icon.png?v=7" alt="avatar" class="avatar-preview">
     {% endif %}
     <form method="post" action="/admin/pfp" class="col-gap-sm">
       <input type="hidden" name="csrf" value="{{ csrf }}">

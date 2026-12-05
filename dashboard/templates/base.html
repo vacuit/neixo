@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#060608">
   <title>{% block title %}Overview{% endblock %} · neixo</title>
+  <link rel="icon" type="image/png" href="/static/icon.png?v=7">
+  <link rel="apple-touch-icon" href="/static/icon.png?v=7">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body>
   <canvas id="starfield-canvas"></canvas>
@@ -16,7 +18,10 @@
 
   <!-- Mobile Top Bar -->
   <header class="mobile-header">
-    <div class="brand">xo<span>.</span></div>
+    <a href="/" class="brand-lockup no-underline">
+      <picture><source srcset="/static/icon.webp?v=7" type="image/webp"><img src="/static/icon.png?v=7" alt="neixo" class="brand-icon" width="24" height="24"></picture>
+      <span class="brand">xo<span>.</span></span>
+    </a>
     <button id="mobile-menu-btn" class="mobile-menu-btn" aria-label="Toggle navigation">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
     </button>
@@ -25,7 +30,10 @@
   <div class="shell">
     <aside class="nav">
       <div class="brand-wrapper">
-        <a href="/" class="brand no-underline">xo<span>.</span></a>
+        <a href="/" class="brand-lockup no-underline">
+          <picture><source srcset="/static/icon.webp?v=7" type="image/webp"><img src="/static/icon.png?v=7" alt="neixo" class="brand-icon" width="26" height="26"></picture>
+          <span class="brand">xo<span>.</span></span>
+        </a>
         <div class="ping-badge">
           <span class="ping-dot"></span>
           <span id="header-ping">live</span>
@@ -80,6 +88,6 @@
   </div>
 
   <div id="toast-container"></div>
-  <script src="/static/app.js?v=6" defer></script>
+  <script src="/static/app.js?v=7" defer></script>
 </body>
 </html>

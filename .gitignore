@@ -71,3 +71,4 @@ uv.lock
 
 # Legacy/agent artifacts
 .superpowers/
+.agents/

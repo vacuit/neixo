@@ -2,6 +2,8 @@
 
 Modular Discord bot (`discord.py` + `wavelink`) with music playback, real-time synced lyrics, AI chat, leveling, server theming, moderation, minigames, and an embedded FastAPI admin dashboard.
 
+> **Command Explorer & Site:** [vacuit.github.io/xo](https://vacuit.github.io/xo/) · **Creator:** [Discord](https://discord.com/users/887382911924441139)
+
 ---
 
 ## Features

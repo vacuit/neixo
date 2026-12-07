@@ -37,6 +37,14 @@ from utils import (
 
 # ── Constants ───────────────────────────────────────────────────
 
+_MUSIC_COGS = frozenset({"cogs.music", "cogs.playlists"})
+
+
+def is_music_enabled() -> bool:
+    """Return True only when MUSIC_ENABLED is explicitly enabled in the environment."""
+    return os.getenv("MUSIC_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+
+
 # Compiled once instead of being rebuilt on every message.
 _REACTION_TRIGGERS = (
     'dead', 'dying', 'bro', 'lmao', 'lol', 'bruh', 'wtf',
@@ -298,22 +306,25 @@ class Neixo(commands.Bot):
         return is_guild_approved(ctx.guild.id)
 
     async def setup_hook(self) -> None:
-        # ── Lavalink ──────────────────────────────────────────
-        lavalink_uri  = os.getenv("LAVALINK_URI",  "http://localhost:2333")
-        lavalink_pass = os.getenv("LAVALINK_PASS", "youshallnotpass")
-        nodes = [
-            wavelink.Node(
-                uri=lavalink_uri,
-                password=lavalink_pass,
-                resume_timeout=180,
-                inactive_player_timeout=180,
-            ),
-        ]
-        try:
-            await wavelink.Pool.connect(nodes=nodes, client=self, cache_capacity=100)
-            logging.info("Wavelink connected")
-        except Exception as e:
-            logging.error(f"Wavelink connection failed: {e}")
+        # ── Lavalink / NodeLink ────────────────────────────────
+        if is_music_enabled():
+            lavalink_uri  = os.getenv("LAVALINK_URI",  "http://localhost:2333")
+            lavalink_pass = os.getenv("LAVALINK_PASS", "youshallnotpass")
+            nodes = [
+                wavelink.Node(
+                    uri=lavalink_uri,
+                    password=lavalink_pass,
+                    resume_timeout=180,
+                    inactive_player_timeout=180,
+                ),
+            ]
+            try:
+                await wavelink.Pool.connect(nodes=nodes, client=self, cache_capacity=100)
+                logging.info("Wavelink connected")
+            except Exception as e:
+                logging.error(f"Wavelink connection failed: {e}")
+        else:
+            logging.info("Music/NodeLink disabled (MUSIC_ENABLED=0); skipping Wavelink connection")
 
         # ── Index command/category rules for channel enforcement ──
         try:
@@ -974,9 +985,10 @@ async def help_slash(interaction: discord.Interaction, command: str = None):
 
 # ── Cog loader ──────────────────────────────────────────────────
 
-async def load_cogs() -> None:
+async def load_cogs(*, include_music: bool = False) -> None:
     from utils import get_disabled_cogs
     disabled = set(get_disabled_cogs())
+    music_enabled = include_music or is_music_enabled()
     dirs = ["./cogs"]
     # Files that are helpers/views (not actual cogs with setup functions)
     skip_files = {"music_helpers.py", "music_views.py", "theme_helpers.py", "theme_views.py"}
@@ -986,6 +998,9 @@ async def load_cogs() -> None:
         for f in sorted(os.listdir(d)):
             if f.endswith(".py") and f != "__init__.py" and f not in skip_files:
                 ext = d.replace("./", "").replace("/", ".") + f".{f[:-3]}"
+                if not music_enabled and ext in _MUSIC_COGS:
+                    logging.info(f"Skipping disabled music cog (MUSIC_ENABLED=0): {ext}")
+                    continue
                 if ext in disabled:
                     logging.info(f"Skipping disabled cog: {ext}")
                     continue

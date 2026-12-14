@@ -1,9 +1,12 @@
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import random
 import re
+import time
 
 import aiohttp
 import discord
@@ -29,15 +32,21 @@ apply_nodelink_compat()
 log = logging.getLogger(__name__)
 
 from utils import (
-    load_json, get_config, get_ignore_list, get_dm_whitelist,
+    load_json, save_json, get_config, get_ignore_list, get_dm_whitelist,
     get_aliases, get_embed_color, close_all_connections,
-    CREATOR_ID, CONFIG_FILE, DM_WHITELIST_FILE, is_creator, is_guild_approved
+    CREATOR_ID, CONFIG_FILE, DM_WHITELIST_FILE, SLASH_TREE_HASH_FILE,
+    is_creator, is_guild_approved, is_dm_cmd_approved,
 )
 
 
 # ── Constants ───────────────────────────────────────────────────
 
 _MUSIC_COGS = frozenset({"cogs.music", "cogs.playlists"})
+
+USER_AND_GUILD_INSTALLS = app_commands.AppInstallationType(guild=True, user=True)
+USER_AND_GUILD_CONTEXTS = app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True)
+GUILD_ONLY_INSTALLS = app_commands.AppInstallationType(guild=True, user=False)
+GUILD_ONLY_CONTEXTS = app_commands.AppCommandContext(guild=True, dm_channel=False, private_channel=False)
 
 
 def is_music_enabled() -> bool:
@@ -77,7 +86,50 @@ class Neixo(commands.Bot):
         self.persistent_views_added = False
         self._dashboard_task: asyncio.Task | None = None
         self._http_session: aiohttp.ClientSession | None = None
+        self._slash_sync_lock = asyncio.Lock()
         self.start_time = discord.utils.utcnow()
+
+    def compute_slash_tree_hash(self) -> tuple[str, int]:
+        """Compute a deterministic SHA-256 hash of all global application commands."""
+        payload = [cmd.to_dict(self.tree) for cmd in self.tree.get_commands()]
+        payload.sort(key=lambda d: (int(d.get("type", 1)), str(d.get("name", ""))))
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest(), len(payload)
+
+    async def sync_slash_if_changed(self, *, force: bool = False) -> tuple[bool, int, str | None]:
+        """Sync global application commands only when the serialized command tree hash changes."""
+        async with self._slash_sync_lock:
+            digest, total_local = self.compute_slash_tree_hash()
+            stored = await asyncio.to_thread(load_json, SLASH_TREE_HASH_FILE)
+            if not force and isinstance(stored, dict) and stored.get("hash") == digest:
+                count = int(stored.get("count", total_local) or total_local)
+                logging.info(f"Slash tree unchanged ({digest[:10]}); skipping sync")
+                return False, count, None
+
+            try:
+                synced = await self.tree.sync()
+            except discord.MissingApplicationID:
+                logging.warning("Slash command sync skipped: missing application_id (bot not logged in)")
+                return False, 0, "bot not logged in (missing application_id)"
+            except discord.HTTPException as e:
+                if e.status == 429:
+                    logging.warning("Slash command sync rate-limited, will retry on next change/boot")
+                elif e.status == 400:
+                    logging.error(
+                        f"Slash command sync rejected (HTTP 400): {e}. "
+                        "If using USER_INSTALL commands, ensure 'User Install' is enabled in Discord Developer Portal -> Installation."
+                    )
+                else:
+                    logging.error(f"Failed to sync commands: {e}")
+                return False, 0, str(e)
+
+            await asyncio.to_thread(
+                save_json,
+                SLASH_TREE_HASH_FILE,
+                {"hash": digest, "count": len(synced), "synced_at": time.time()},
+            )
+            logging.info(f"Synced {len(synced)} slash commands globally (hash {digest[:10]})")
+            return True, len(synced), None
 
     def _rewrite_alias(self, message: discord.Message) -> None:
         """
@@ -357,6 +409,15 @@ class Neixo(commands.Bot):
         except Exception:
             logging.exception("failed to register guild-approval check")
 
+        async def _send_ephemeral_deny(interaction: discord.Interaction, text: str) -> None:
+            if interaction.type != discord.InteractionType.application_command:
+                return
+            if not interaction.response.is_done():
+                try:
+                    await interaction.response.send_message(text, ephemeral=True)
+                except discord.HTTPException:
+                    pass
+
         async def _tree_guild_check(interaction: discord.Interaction) -> bool:
             from utils import (
                 is_guild_approved,
@@ -373,23 +434,21 @@ class Neixo(commands.Bot):
             privileged = is_creator(interaction.user.id) or is_dashboard_admin(interaction.user.id)
             if not privileged:
                 if get_maintenance_mode():
-                    if not interaction.response.is_done():
-                        try:
-                            await interaction.response.send_message("-# bot is in maintenance mode.", ephemeral=True)
-                        except discord.HTTPException:
-                            pass
+                    await _send_ephemeral_deny(interaction, "-# bot is in maintenance mode.")
                     return False
-                if interaction.guild_id and not is_guild_approved(interaction.guild_id):
-                    return False
+                if interaction.guild_id:
+                    if not is_guild_approved(interaction.guild_id):
+                        await _send_ephemeral_deny(interaction, "-# this server isn't approved")
+                        return False
+                else:
+                    if not is_dm_cmd_approved(interaction.user.id):
+                        await _send_ephemeral_deny(interaction, "-# not approved for dm commands")
+                        return False
 
             if interaction.command:
                 cmd_name = (interaction.command.qualified_name or interaction.command.name or "").lower().strip()
                 if cmd_name and is_command_disabled(interaction.guild_id or 0, cmd_name):
-                    if not interaction.response.is_done():
-                        try:
-                            await interaction.response.send_message(f"-# `/{cmd_name}` is disabled.", ephemeral=True)
-                        except discord.HTTPException:
-                            pass
+                    await _send_ephemeral_deny(interaction, f"-# `/{cmd_name}` is disabled.")
                     return False
             return True
 
@@ -405,18 +464,15 @@ class Neixo(commands.Bot):
             except Exception:
                 logging.exception("failed to register persistent confession views")
 
-        # ── Sync slash commands (rate-limited by Discord, only sync if requested via env) ──
-        if os.getenv("SYNC_COMMANDS_ON_STARTUP", "").lower() in ("1", "true", "yes"):
+        # ── Smart hash auto-sync (syncs only when slash tree definitions change) ──
+        if (
+            self.application_id is not None
+            and os.getenv("DISABLE_AUTO_SLASH_SYNC", "").lower() not in ("1", "true", "yes")
+        ):
             if not self.cogs:
                 await load_cogs()
-            try:
-                synced = await self.tree.sync()
-                logging.info(f"Synced {len(synced)} slash commands globally")
-            except discord.HTTPException as e:
-                if e.status == 429:
-                    logging.warning("Slash command sync rate-limited, will sync on next ready")
-                else:
-                    logging.error(f"Failed to sync commands: {e}")
+            force_sync = os.getenv("SYNC_COMMANDS_ON_STARTUP", "").lower() in ("1", "true", "yes")
+            await self.sync_slash_if_changed(force=force_sync)
 
         # ── Web dashboard (never blocks bot startup) ─────────
         try:
@@ -728,13 +784,18 @@ async def sync_slash_cmd(ctx, target: str = None, guild_id: int = None):
         synced = await bot.tree.sync(guild=guild)
         await ctx.send(f"-# synced {len(synced)} slash commands to guild `{gid}`")
     else:
-        synced = await bot.tree.sync()
-        await ctx.send(f"-# synced {len(synced)} slash commands globally")
+        changed, count, err = await bot.sync_slash_if_changed(force=True)
+        if err:
+            await ctx.send(f"-# sync failed: `{err[:180]}`")
+        else:
+            await ctx.send(f"-# synced {count} slash commands globally")
 
 
 # ── Slash Commands ──────────────────────────────────────────────
 
 @bot.tree.command(name="confess", description="Submit an anonymous confession")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def confess_slash(interaction: discord.Interaction):
     from cogs.confessions import ConfessionModal
     modal = ConfessionModal(bot)
@@ -742,6 +803,8 @@ async def confess_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="ping", description="Check the bot's latency")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def ping_slash(interaction: discord.Interaction):
     latency = round(bot.latency * 1000)
     embed = discord.Embed(description=f"{latency}ms", color=get_embed_color(interaction.guild_id))
@@ -749,6 +812,8 @@ async def ping_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="avatar", description="View full resolution avatar")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.describe(user="User to view avatar for (defaults to you)")
 async def avatar_slash(interaction: discord.Interaction, user: discord.User = None):
     target = user or interaction.user
@@ -759,6 +824,8 @@ async def avatar_slash(interaction: discord.Interaction, user: discord.User = No
 
 
 @bot.tree.command(name="banner", description="View user profile banner")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.describe(user="User to view banner for (defaults to you)")
 async def banner_slash(interaction: discord.Interaction, user: discord.User = None):
     target = user or interaction.user
@@ -869,6 +936,8 @@ async def _invoke_prefix_shim(
 
 
 @bot.tree.command(name="serverinfo", description="View server stats and info card")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def serverinfo_slash(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message("-# this command only works in servers", ephemeral=True)
@@ -880,6 +949,8 @@ async def serverinfo_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="echo", description="Send a message as the bot")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def echo_slash(interaction: discord.Interaction):
     if interaction.guild is None:
         await interaction.response.send_message(
@@ -917,6 +988,8 @@ async def _music_err(interaction: discord.Interaction, msg: str):
 
 
 @bot.tree.command(name="play", description="Play a song or playlist from YouTube, Spotify, or SoundCloud")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 @app_commands.describe(query="Song name, artist, or URL")
 async def play_slash(interaction: discord.Interaction, query: str):
     cog = bot.get_cog("Music")
@@ -928,6 +1001,8 @@ async def play_slash(interaction: discord.Interaction, query: str):
 
 
 @bot.tree.command(name="skip", description="Skip the current track")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def skip_slash(interaction: discord.Interaction):
     cog = bot.get_cog("Music")
     if not cog:
@@ -938,6 +1013,8 @@ async def skip_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="pause", description="Pause playback")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def pause_slash(interaction: discord.Interaction):
     cog = bot.get_cog("Music")
     if not cog:
@@ -948,6 +1025,8 @@ async def pause_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="resume", description="Resume paused playback")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def resume_slash(interaction: discord.Interaction):
     cog = bot.get_cog("Music")
     if not cog:
@@ -958,6 +1037,8 @@ async def resume_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="queue", description="Show the music queue")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def queue_slash(interaction: discord.Interaction):
     cog = bot.get_cog("Music")
     if not cog:
@@ -968,6 +1049,8 @@ async def queue_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="nowplaying", description="Show the currently playing track")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
 async def nowplaying_slash(interaction: discord.Interaction):
     cog = bot.get_cog("Music")
     if not cog:
@@ -978,6 +1061,8 @@ async def nowplaying_slash(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="help", description="Browse all commands or get help with a specific one")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 @app_commands.describe(command="Optional: get details for a specific command (e.g. play)")
 async def help_slash(interaction: discord.Interaction, command: str = None):
     await _invoke_prefix_shim(interaction, "help", command or "", ephemeral=True, defer=True)

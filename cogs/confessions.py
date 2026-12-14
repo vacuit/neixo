@@ -566,6 +566,8 @@ class ConfessionsCog(commands.Cog, name="Confessions"):
             pass
 
     @app_commands.command(name="mconfess", description="Submit an anonymous confession with an optional image or video")
+    @app_commands.allowed_installs(guilds=True, users=False)
+    @app_commands.allowed_contexts(guilds=True, dms=False, private_channels=False)
     @app_commands.guild_only()
     @app_commands.describe(
         confession="Your confession text",

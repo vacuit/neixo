@@ -35,6 +35,68 @@
       <button class="btn btn-md-wide">Reload All Cogs</button>
     </form>
   </div>
+
+  <div class="card card-row">
+    <div class="col">
+      <span class="eyebrow">Slash Commands</span>
+      <span class="text-s3 fs-115">
+        {% if slash_sync_info and slash_sync_info.hash %}
+          {{ slash_sync_info.count }} synced · <code>{{ slash_sync_info.hash }}</code>
+        {% else %}
+          Auto-syncs on tree changes
+        {% endif %}
+      </span>
+    </div>
+    <form class="inline-form" method="post" action="/admin/sync-slash" data-confirm="Force global Discord slash command sync now?">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-md-wide">Force Sync Slash</button>
+    </form>
+  </div>
+</div>
+
+<!-- DM Commands Approved Whitelist -->
+<h2 class="section-title">
+  DM Commands Approved
+  <span class="pill">{{ dm_cmd_whitelist|length }} users · separate from .dmadd</span>
+</h2>
+<div class="table-container">
+  <table>
+    <thead>
+      <tr>
+        <th>User</th>
+        <th>User ID</th>
+        <th class="text-right">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for u in dm_cmd_whitelist %}
+      <tr>
+        <td class="fw-600">{{ u.display }} <span class="text-s3 fw-400">{{ u.handle }}</span></td>
+        <td><code>{{ u.id }}</code></td>
+        <td class="text-right">
+          <form class="inline-form" method="post" action="/admin/dm-cmd-whitelist/del">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="value" value="{{ u.id }}">
+            <button class="ghost btn-sm text-danger">Remove</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="3" class="empty-cell">No extra users approved (creators & dashboard admins always allowed)</td>
+      </tr>
+      {% endfor %}
+      <tr>
+        <td colspan="3" class="table-footer-row">
+          <form class="inline-form row" method="post" action="/admin/dm-cmd-whitelist/add">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input name="value" placeholder="Enter Discord User ID to approve for DM & Group DM slash commands" class="input-grow-max">
+            <button class="btn btn-action">Add User</button>
+          </form>
+        </td>
+      </tr>
+    </tbody>
+  </table>
 </div>
 
 <!-- Top Command Telemetry -->

@@ -232,6 +232,229 @@ def _render_user_card(
     return buf
 
 
+async def build_userinfo_card_bytes(
+    target: discord.User,
+    guild: discord.Guild | None,
+) -> io.BytesIO:
+    """Gather profile metadata and render the userinfo card PNG into an in-memory buffer."""
+    member = guild.get_member(target.id) if guild else None
+
+    avatar_bytes = None
+    try:
+        s = await _get_http_session()
+        async with s.get(target.display_avatar.url) as r:
+            if r.status == 200:
+                cl = r.headers.get("Content-Length")
+                if cl and cl.isdigit() and int(cl) > 10 * 1024 * 1024:
+                    log.warning(f"avatar too large: {cl} bytes")
+                else:
+                    data = await r.read()
+                    if len(data) <= 10 * 1024 * 1024:
+                        avatar_bytes = data
+    except Exception:
+        pass
+
+    def _rel_time(dt: datetime | None) -> str:
+        if not dt:
+            return "-"
+        now = datetime.now(timezone.utc)
+        delta = now - dt
+        days = delta.days
+        if days < 1:
+            return f"{dt.strftime('%b %d, %Y')} (today)"
+        if days < 30:
+            return f"{dt.strftime('%b %d, %Y')} ({days}d ago)"
+        if days < 365:
+            mos = max(1, days // 30)
+            return f"{dt.strftime('%b %d, %Y')} ({mos} mo{'s' if mos > 1 else ''} ago)"
+        yrs = days // 365
+        rem_mos = (days % 365) // 30
+        if rem_mos > 0:
+            return f"{dt.strftime('%b %d, %Y')} ({yrs}y {rem_mos}m ago)"
+        return f"{dt.strftime('%b %d, %Y')} ({yrs} yr{'s' if yrs > 1 else ''} ago)"
+
+    created_str = _rel_time(target.created_at)
+    joined_str = _rel_time(member.joined_at) if member and member.joined_at else "-"
+
+    member_number = None
+    total_members = guild.member_count if guild else None
+    nick = member.nick if member else None
+    top_role_name = "none"
+    top_role_color = "#FFFFFF"
+    roles_list = []
+    boost_str = "no"
+
+    if member:
+        roles = [r for r in member.roles if r != member.guild.default_role]
+        if roles:
+            roles_sorted = sorted(roles, key=lambda r: r.position, reverse=True)
+            top_role = roles_sorted[0]
+            top_role_name = top_role.name
+            top_role_color = f"#{top_role.color.value:06x}" if top_role.color.value else "#FFFFFF"
+            roles_list = [r.name for r in roles_sorted]
+        if member.premium_since:
+            boost_str = f"Active ({member.premium_since.strftime('%b %d, %Y')})"
+        try:
+            def _calc_member_number():
+                ordered = sorted(
+                    member.guild.members,
+                    key=lambda m: m.joined_at or datetime.min.replace(tzinfo=timezone.utc),
+                )
+                return ordered.index(member) + 1
+
+            member_number = await asyncio.to_thread(_calc_member_number)
+        except Exception:
+            member_number = None
+
+    msg_count = 0
+    vc_seconds = 0
+    if guild:
+        try:
+            import sqlite3
+            from utils import DATA_DIR
+            db_path = f"{DATA_DIR}/serverstats.db"
+
+            def _fetch_stats_sync(gid: int, uid: int):
+                mc = 0
+                vc = 0
+                try:
+                    with sqlite3.connect(db_path, timeout=3) as conn:
+                        row = conn.execute(
+                            "SELECT count FROM message_counts WHERE guild_id = ? AND user_id = ?",
+                            (gid, uid),
+                        ).fetchone()
+                        if row:
+                            mc = row[0]
+                        row_vc = conn.execute(
+                            "SELECT total_seconds FROM vc_time WHERE guild_id = ? AND user_id = ?",
+                            (gid, uid),
+                        ).fetchone()
+                        if row_vc:
+                            vc = row_vc[0]
+                except Exception:
+                    pass
+                return mc, vc
+
+            msg_count, vc_seconds = await asyncio.to_thread(_fetch_stats_sync, guild.id, target.id)
+        except Exception:
+            pass
+
+    if vc_seconds >= 3600:
+        h = vc_seconds // 3600
+        m = (vc_seconds % 3600) // 60
+        vc_str = f"{h}h {m}m"
+    else:
+        m = vc_seconds // 60
+        vc_str = f"{m}m"
+
+    current_vc = member.voice.channel.name if member and member.voice and member.voice.channel else None
+
+    warn_count = 0
+    if guild:
+        try:
+            from cogs.warns import _load_warns
+            warns_data = await asyncio.to_thread(_load_warns)
+            g_warns = warns_data.get(str(guild.id), {})
+            u_warns = g_warns.get(str(target.id), [])
+            warn_count = len(u_warns)
+        except Exception:
+            pass
+
+    key_perms = []
+    if member:
+        perms = member.guild_permissions
+        if perms.administrator:
+            key_perms.append("Administrator")
+        else:
+            if perms.manage_guild:
+                key_perms.append("Manage Server")
+            if perms.manage_roles:
+                key_perms.append("Manage Roles")
+            if perms.manage_channels:
+                key_perms.append("Manage Channels")
+            if perms.manage_messages:
+                key_perms.append("Manage Messages")
+            if perms.ban_members:
+                key_perms.append("Ban Members")
+            if perms.kick_members:
+                key_perms.append("Kick Members")
+            if perms.moderate_members:
+                key_perms.append("Moderate Members")
+
+    badges = []
+    flags = target.public_flags
+
+    def _has_flag(name: str) -> bool:
+        return bool(getattr(flags, name, False))
+
+    if _has_flag("staff") or _has_flag("discord_employee"):
+        badges.append("Discord Staff")
+    if _has_flag("partner"):
+        badges.append("Partner")
+    if _has_flag("hypesquad_bravery"):
+        badges.append("HypeSquad Bravery")
+    elif _has_flag("hypesquad_brilliance"):
+        badges.append("HypeSquad Brilliance")
+    elif _has_flag("hypesquad_balance"):
+        badges.append("HypeSquad Balance")
+    elif _has_flag("hypesquad"):
+        badges.append("HypeSquad")
+    if _has_flag("early_supporter"):
+        badges.append("Early Supporter")
+    if _has_flag("active_developer"):
+        badges.append("Active Developer")
+    if _has_flag("verified_bot"):
+        badges.append("Verified Bot")
+    elif target.bot:
+        badges.append("Bot")
+    if member and member.premium_since:
+        badges.append("Server Booster")
+
+    activity_str = None
+    if member and member.activities:
+        for act in member.activities:
+            if isinstance(act, discord.Spotify):
+                activity_str = f"Spotify: {act.title} - {act.artist}"
+                break
+            if isinstance(act, discord.CustomActivity):
+                if act.name and act.name.strip():
+                    activity_str = f"Status: {act.name}"
+                    break
+                continue
+            if isinstance(act, discord.Game):
+                activity_str = f"Playing: {act.name}"
+                break
+            if getattr(act, "name", None):
+                activity_str = f"Playing: {act.name}"
+                break
+
+    server_name = guild.name if guild else "Direct Messages"
+
+    return await asyncio.to_thread(
+        _render_user_card,
+        avatar_bytes,
+        member,
+        target,
+        member_number,
+        total_members,
+        created_str,
+        joined_str,
+        nick,
+        top_role_name,
+        top_role_color,
+        roles_list,
+        boost_str,
+        msg_count,
+        vc_str,
+        current_vc,
+        key_perms,
+        badges,
+        activity_str,
+        warn_count,
+        server_name,
+    )
+
+
 class UserInfo(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -261,209 +484,7 @@ class UserInfo(commands.Cog):
     )
     async def userinfo(self, ctx: commands.Context, user: discord.User = None):
         target = user or ctx.author
-        member = ctx.guild.get_member(target.id) if ctx.guild else None
-
-        avatar_bytes = None
-        try:
-            s = await _get_http_session()
-            async with s.get(target.display_avatar.url) as r:
-                if r.status == 200:
-                    # Optional Content-Length check to avoid OOM
-                    cl = r.headers.get("Content-Length")
-                    if cl and cl.isdigit() and int(cl) > 10 * 1024 * 1024:
-                        log.warning(f"avatar too large: {cl} bytes")
-                    else:
-                        data = await r.read()
-                        if len(data) <= 10 * 1024 * 1024:
-                            avatar_bytes = data
-        except Exception:
-            pass
-
-        def _rel_time(dt: datetime | None) -> str:
-            if not dt:
-                return "-"
-            now = datetime.now(timezone.utc)
-            delta = now - dt
-            days = delta.days
-            if days < 1:
-                return f"{dt.strftime('%b %d, %Y')} (today)"
-            elif days < 30:
-                return f"{dt.strftime('%b %d, %Y')} ({days}d ago)"
-            elif days < 365:
-                mos = max(1, days // 30)
-                return f"{dt.strftime('%b %d, %Y')} ({mos} mo{'s' if mos > 1 else ''} ago)"
-            else:
-                yrs = days // 365
-                rem_mos = (days % 365) // 30
-                if rem_mos > 0:
-                    return f"{dt.strftime('%b %d, %Y')} ({yrs}y {rem_mos}m ago)"
-                return f"{dt.strftime('%b %d, %Y')} ({yrs} yr{'s' if yrs > 1 else ''} ago)"
-
-        created_str = _rel_time(target.created_at)
-        joined_str = _rel_time(member.joined_at) if member and member.joined_at else "-"
-
-        member_number = None
-        total_members = ctx.guild.member_count if ctx.guild else None
-        nick = member.nick if member else None
-        top_role_name = "none"
-        top_role_color = "#FFFFFF"
-        roles_list = []
-        boost_str = "no"
-
-        if member:
-            roles = [r for r in member.roles if r != member.guild.default_role]
-            if roles:
-                roles_sorted = sorted(roles, key=lambda r: r.position, reverse=True)
-                top_role = roles_sorted[0]
-                top_role_name = top_role.name
-                top_role_color = f"#{top_role.color.value:06x}" if top_role.color.value else "#FFFFFF"
-                roles_list = [r.name for r in roles_sorted]
-            if member.premium_since:
-                boost_str = f"Active ({member.premium_since.strftime('%b %d, %Y')})"
-            # Offload O(N log N) member sorting to thread to avoid blocking event loop
-            try:
-                def _calc_member_number():
-                    ordered = sorted(member.guild.members, key=lambda m: m.joined_at or datetime.min.replace(tzinfo=timezone.utc))
-                    return ordered.index(member) + 1
-                member_number = await asyncio.to_thread(_calc_member_number)
-            except Exception:
-                member_number = None
-
-        # Stats from serverstats.db — offload sync sqlite to thread
-        msg_count = 0
-        vc_seconds = 0
-        if ctx.guild:
-            try:
-                import sqlite3
-                from utils import DATA_DIR
-                db_path = f"{DATA_DIR}/serverstats.db"
-
-                def _fetch_stats_sync(gid: int, uid: int):
-                    mc = 0
-                    vc = 0
-                    try:
-                        with sqlite3.connect(db_path, timeout=3) as conn:
-                            row = conn.execute(
-                                "SELECT count FROM message_counts WHERE guild_id = ? AND user_id = ?",
-                                (gid, uid),
-                            ).fetchone()
-                            if row:
-                                mc = row[0]
-                            row_vc = conn.execute(
-                                "SELECT total_seconds FROM vc_time WHERE guild_id = ? AND user_id = ?",
-                                (gid, uid),
-                            ).fetchone()
-                            if row_vc:
-                                vc = row_vc[0]
-                    except Exception:
-                        pass
-                    return mc, vc
-
-                msg_count, vc_seconds = await asyncio.to_thread(_fetch_stats_sync, ctx.guild.id, target.id)
-            except Exception:
-                pass
-
-        # VC time formatting
-        if vc_seconds >= 3600:
-            h = vc_seconds // 3600
-            m = (vc_seconds % 3600) // 60
-            vc_str = f"{h}h {m}m"
-        else:
-            m = vc_seconds // 60
-            vc_str = f"{m}m"
-
-        current_vc = member.voice.channel.name if member and member.voice and member.voice.channel else None
-
-        # Warnings count — offload file/db read to thread
-        warn_count = 0
-        if ctx.guild:
-            try:
-                from cogs.warns import _load_warns
-                warns_data = await asyncio.to_thread(_load_warns)
-                g_warns = warns_data.get(str(ctx.guild.id), {})
-                u_warns = g_warns.get(str(target.id), [])
-                warn_count = len(u_warns)
-            except Exception:
-                pass
-
-        # Key Permissions
-        key_perms = []
-        if member:
-            perms = member.guild_permissions
-            if perms.administrator:
-                key_perms.append("Administrator")
-            else:
-                if perms.manage_guild: key_perms.append("Manage Server")
-                if perms.manage_roles: key_perms.append("Manage Roles")
-                if perms.manage_channels: key_perms.append("Manage Channels")
-                if perms.manage_messages: key_perms.append("Manage Messages")
-                if perms.ban_members: key_perms.append("Ban Members")
-                if perms.kick_members: key_perms.append("Kick Members")
-                if perms.moderate_members: key_perms.append("Moderate Members")
-
-        # Badges / Flags — handle both old and new flag names for discord.py 2.3 compat
-        badges = []
-        flags = target.public_flags
-        def _has_flag(name: str) -> bool:
-            return bool(getattr(flags, name, False))
-        # staff may be discord_employee in newer versions
-        if _has_flag("staff") or _has_flag("discord_employee"): badges.append("Discord Staff")
-        if _has_flag("partner"): badges.append("Partner")
-        if _has_flag("hypesquad_bravery"): badges.append("HypeSquad Bravery")
-        elif _has_flag("hypesquad_brilliance"): badges.append("HypeSquad Brilliance")
-        elif _has_flag("hypesquad_balance"): badges.append("HypeSquad Balance")
-        elif _has_flag("hypesquad"): badges.append("HypeSquad")
-        if _has_flag("early_supporter"): badges.append("Early Supporter")
-        if _has_flag("active_developer"): badges.append("Active Developer")
-        if _has_flag("verified_bot"): badges.append("Verified Bot")
-        elif target.bot: badges.append("Bot")
-        if member and member.premium_since: badges.append("Server Booster")
-
-        # Activity String — skip empty CustomActivity to reveal underlying Game
-        activity_str = None
-        if member and member.activities:
-            for act in member.activities:
-                if isinstance(act, discord.Spotify):
-                    activity_str = f"Spotify: {act.title} - {act.artist}"
-                    break
-                elif isinstance(act, discord.CustomActivity):
-                    if act.name and act.name.strip():
-                        activity_str = f"Status: {act.name}"
-                        break
-                    else:
-                        continue
-                elif isinstance(act, discord.Game):
-                    activity_str = f"Playing: {act.name}"
-                    break
-                elif getattr(act, "name", None):
-                    activity_str = f"Playing: {act.name}"
-                    break
-
-        server_name = ctx.guild.name if ctx.guild else "Direct Messages"
-
-        buf = await asyncio.to_thread(
-            _render_user_card,
-            avatar_bytes,
-            member,
-            target,
-            member_number,
-            total_members,
-            created_str,
-            joined_str,
-            nick,
-            top_role_name,
-            top_role_color,
-            roles_list,
-            boost_str,
-            msg_count,
-            vc_str,
-            current_vc,
-            key_perms,
-            badges,
-            activity_str,
-            warn_count,
-            server_name,
-        )
+        buf = await build_userinfo_card_bytes(target, ctx.guild)
         await ctx.send(
             file=discord.File(fp=buf, filename="userinfo.png"),
             allowed_mentions=discord.AllowedMentions.none(),

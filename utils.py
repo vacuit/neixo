@@ -51,6 +51,9 @@ GLOBAL_DISABLED_COMMANDS_FILE = f"{DATA_DIR}/disabled_commands_global.json"
 COMMAND_STATS_FILE            = f"{DATA_DIR}/command_stats.json"
 MAINTENANCE_MODE_FILE         = f"{DATA_DIR}/maintenance_mode.json"
 APPROVED_GUILDS_FILE          = f"{DATA_DIR}/approved_guilds.json"
+DM_CMD_WHITELIST_FILE         = f"{DATA_DIR}/dm_cmd_whitelist.json"
+SLASH_TREE_HASH_FILE          = f"{DATA_DIR}/slash_tree_hash.json"
+SLASH_AI_HISTORY_FILE         = f"{DATA_DIR}/slash_ai_history.json"
 
 os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -215,6 +218,7 @@ def _ensure_db():
 _LIST_FILES = frozenset({
     IGNORE_LIST_FILE,
     DM_WHITELIST_FILE,
+    DM_CMD_WHITELIST_FILE,
     AUDIT_FILE,
     DISABLED_COGS_FILE,
     GLOBAL_DISABLED_COMMANDS_FILE,
@@ -223,6 +227,7 @@ _LIST_FILES = frozenset({
 _LIST_BASENAMES = frozenset({
     "ignore_list.json",
     "dm_whitelist.json",
+    "dm_cmd_whitelist.json",
     "audit.json",
     "disabled_cogs.json",
     "disabled_commands_global.json",
@@ -624,6 +629,59 @@ def set_guild_approved(guild_id: int | str, approved: bool) -> None:
                 guilds.remove(gid)
         save_json(APPROVED_GUILDS_FILE, guilds)
         invalidate_approved_guilds()
+
+
+# ── DM / Group DM Slash Command Whitelist (Isolated from .dmadd) ──
+
+_dm_cmd_whitelist_cache: list[str] | None = None
+_dm_cmd_whitelist_cache_time = 0.0
+
+
+def get_dm_cmd_whitelist() -> list[str]:
+    """Return approved Discord user IDs (as strings) for DM/Group DM slash commands."""
+    global _dm_cmd_whitelist_cache, _dm_cmd_whitelist_cache_time
+    with _cache_lock:
+        if _dm_cmd_whitelist_cache is None or not _cache_valid(_dm_cmd_whitelist_cache_time):
+            raw = load_json(DM_CMD_WHITELIST_FILE)
+            _dm_cmd_whitelist_cache = (
+                [str(x).strip() for x in raw if str(x).strip().isdigit()]
+                if isinstance(raw, list)
+                else []
+            )
+            _dm_cmd_whitelist_cache_time = time.time()
+        return list(_dm_cmd_whitelist_cache)
+
+
+def invalidate_dm_cmd_whitelist() -> None:
+    """Clear the cached DM/Group DM slash command whitelist."""
+    global _dm_cmd_whitelist_cache, _dm_cmd_whitelist_cache_time
+    with _cache_lock:
+        _dm_cmd_whitelist_cache = None
+        _dm_cmd_whitelist_cache_time = 0.0
+
+
+def is_dm_cmd_approved(user_id: int | str | None) -> bool:
+    """Return True if the user ID is approved to run DM/Group DM slash commands."""
+    if not user_id:
+        return False
+    return str(user_id).strip() in get_dm_cmd_whitelist()
+
+
+def set_dm_cmd_approved(user_id: int | str, approved: bool) -> None:
+    """Add or remove a Discord user ID from the DM/Group DM slash command whitelist."""
+    uid = str(user_id).strip()
+    if not uid.isdigit():
+        raise ValueError("user_id must be numeric")
+    with _kv_write_lock:
+        users = get_dm_cmd_whitelist()
+        if approved:
+            if uid not in users:
+                users.append(uid)
+        else:
+            if uid in users:
+                users.remove(uid)
+        save_json(DM_CMD_WHITELIST_FILE, users)
+        invalidate_dm_cmd_whitelist()
 
 
 # ── Global Maintenance Mode ──────────────────────────────────────

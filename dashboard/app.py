@@ -797,6 +797,61 @@ def create_app(bot=None) -> FastAPI:
         await asyncio.to_thread(log_audit, "dashboard.maintenance_toggle", 0, uid, result)
         return RedirectResponse(f"/admin?msg={quote(result)}", status_code=303)
 
+    def _parse_discord_id(raw: str) -> str:
+        cleaned = (raw or "").strip()
+        if cleaned.startswith("<@") and cleaned.endswith(">"):
+            cleaned = cleaned[2:-1].lstrip("!")
+        return cleaned.strip()
+
+    @router.post("/admin/dm-cmd-whitelist/add")
+    async def admin_dm_cmd_whitelist_add(
+        uid: int = Depends(auth.require_admin),
+        value: str = Form(""),
+        csrf: str = Form(""),
+    ):
+        if not auth.check_csrf(uid, csrf):
+            raise HTTPException(status_code=403, detail="bad csrf")
+        from utils import set_dm_cmd_approved
+
+        target = _parse_discord_id(value)
+        if not target.isdigit() or not (15 <= len(target) <= 22):
+            return RedirectResponse("/admin?msg=FAIL+enter+a+valid+Discord+user+ID", status_code=303)
+        await asyncio.to_thread(set_dm_cmd_approved, target, True)
+        await asyncio.to_thread(log_audit, "dashboard.dm_cmd_whitelist_add", 0, uid, target)
+        return RedirectResponse(f"/admin?msg={quote(f'OK approved {target} for DM commands')}", status_code=303)
+
+    @router.post("/admin/dm-cmd-whitelist/del")
+    async def admin_dm_cmd_whitelist_del(
+        uid: int = Depends(auth.require_admin),
+        value: str = Form(""),
+        csrf: str = Form(""),
+    ):
+        if not auth.check_csrf(uid, csrf):
+            raise HTTPException(status_code=403, detail="bad csrf")
+        from utils import set_dm_cmd_approved
+
+        target = _parse_discord_id(value)
+        if not target.isdigit():
+            return RedirectResponse("/admin?msg=FAIL+invalid+user+ID", status_code=303)
+        await asyncio.to_thread(set_dm_cmd_approved, target, False)
+        await asyncio.to_thread(log_audit, "dashboard.dm_cmd_whitelist_del", 0, uid, target)
+        return RedirectResponse(f"/admin?msg={quote(f'OK removed {target} from DM commands')}", status_code=303)
+
+    @router.post("/admin/sync-slash")
+    async def admin_sync_slash(
+        uid: int = Depends(auth.require_admin),
+        csrf: str = Form(""),
+    ):
+        if not auth.check_csrf(uid, csrf):
+            raise HTTPException(status_code=403, detail="bad csrf")
+        b = app.state.bot
+        if b is None or not hasattr(b, "sync_slash_if_changed"):
+            return RedirectResponse("/admin?msg=FAIL+bot+not+ready", status_code=303)
+        _changed, count, err = await b.sync_slash_if_changed(force=True)
+        result = f"FAIL {err}" if err else f"OK synced {count} slash commands globally"
+        await asyncio.to_thread(log_audit, "dashboard.sync_slash", 0, uid, result)
+        return RedirectResponse(f"/admin?msg={quote(result)}", status_code=303)
+
     @router.post("/admin/restart")
     async def admin_restart(
         uid: int = Depends(auth.require_admin), csrf: str = Form("")
@@ -842,8 +897,10 @@ def create_app(bot=None) -> FastAPI:
         from cogs.profile import rpc as rpc_manager
         from utils import (
             ALIASES_FILE,
+            SLASH_TREE_HASH_FILE,
             get_command_stats,
             get_disabled_cogs,
+            get_dm_cmd_whitelist,
             get_global_disabled_commands,
             get_maintenance_mode,
             load_json,
@@ -869,6 +926,8 @@ def create_app(bot=None) -> FastAPI:
                 bool(get_maintenance_mode()),
                 rpc_manager.list_entries(),
                 rpc_manager.get_interval(),
+                get_dm_cmd_whitelist(),
+                load_json(SLASH_TREE_HASH_FILE) or {},
             )
 
         (
@@ -880,7 +939,19 @@ def create_app(bot=None) -> FastAPI:
             maintenance_mode,
             rpc_entries,
             rpc_interval,
+            dm_cmd_ids,
+            slash_hash_raw,
         ) = await asyncio.to_thread(_load_admin_sync)
+
+        dm_cmd_whitelist = []
+        for target_id in dm_cmd_ids:
+            disp, handle = resolve_name(b, 0, target_id)
+            dm_cmd_whitelist.append({"id": target_id, "display": disp, "handle": handle})
+
+        slash_sync_info = {
+            "count": int(slash_hash_raw.get("count", 0)) if isinstance(slash_hash_raw, dict) else 0,
+            "hash": str(slash_hash_raw.get("hash", ""))[:8] if isinstance(slash_hash_raw, dict) else "",
+        }
 
         loaded_exts = set(b.extensions.keys()) if b else set()
         all_walk_commands = list(b.walk_commands()) if b else []
@@ -946,6 +1017,8 @@ def create_app(bot=None) -> FastAPI:
             "banner_url": banner_url,
             "rpc_entries": rpc_entries,
             "rpc_interval": rpc_interval,
+            "dm_cmd_whitelist": dm_cmd_whitelist,
+            "slash_sync_info": slash_sync_info,
         }
 
     def _patched_template(request: Request, uid: int, extra: dict):
@@ -968,6 +1041,8 @@ def create_app(bot=None) -> FastAPI:
                 "maintenance_mode": False,
                 "bot_name": "?", "avatar_url": None, "banner_url": None,
                 "rpc_entries": [], "rpc_interval": 5,
+                "dm_cmd_whitelist": [],
+                "slash_sync_info": {"count": 0, "hash": ""},
             }
         return _patched_template(request, uid, ctx_data)
 

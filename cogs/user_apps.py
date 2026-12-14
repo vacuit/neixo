@@ -19,6 +19,7 @@ import re
 import time
 import urllib.parse
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Literal
 
 import aiohttp
@@ -28,6 +29,7 @@ from discord.ext import commands
 from PIL import Image, ImageColor, ImageDraw
 
 from utils import (
+    CREATOR_ID,
     SLASH_AI_HISTORY_FILE,
     check_gif_cooldown,
     get_embed_color,
@@ -399,6 +401,14 @@ class UserApps(commands.Cog):
             return True
 
     def _build_sfw_slash_system_prompt(self, ai_cog, user: discord.User | discord.Member) -> str:
+        guild_prompt_fn = getattr(ai_cog, "_guild_system_prompt", None)
+        if callable(guild_prompt_fn):
+            try:
+                res = guild_prompt_fn("", CREATOR_ID, SimpleNamespace(author=user), "")
+                if isinstance(res, str) and res.strip():
+                    return res
+            except Exception as exc:
+                log.debug("_guild_system_prompt fallback triggered: %s", exc)
         srv_cfg = ai_cog._get_section_cfg(False)
         persona_override = (srv_cfg.get("persona_override") or "").strip()
         extra_instructions = (srv_cfg.get("extra_instructions") or "").strip()
@@ -427,6 +437,22 @@ class UserApps(commands.Cog):
         ai_cog = self.bot.get_cog("AI")
         if ai_cog is None:
             return await self._reply(interaction, "-# ai cog not loaded", ephemeral=True)
+
+        from cogs.ai import (
+            _FAKE_MEDIA_RE,
+            GIF_SEARCH_TOOL,
+            IMAGE_GEN_TOOL,
+            IMAGE_SEARCH_TOOL,
+            SEARCH_COMMANDS_TOOL,
+            SEARCH_TOOL,
+            WEATHER_TOOL,
+            WEBFETCH_TOOL,
+            WIKIPEDIA_TOOL,
+            _strip_fake_media_text,
+            _strip_media_urls,
+            _strip_name_prefix,
+            _strip_xml_tool_markup,
+        )
 
         clean_prompt = (prompt or "").strip()[:1800]
         if not clean_prompt and image_bytes is None:
@@ -470,52 +496,271 @@ class UserApps(commands.Cog):
         eff_top_p = srv_cfg.get("top_p")
         timeout = float(srv_cfg.get("vision_timeout", 45.0)) if has_images else float(srv_cfg.get("timeout", 30.0))
 
-        response = None
-        try:
-            response = await asyncio.wait_for(
-                ai_cog.primary_complete(
-                    messages_payload,
-                    max_tokens=eff_max_tokens,
-                    tools=None,
-                    model=target_model,
-                    temperature=eff_temp,
-                    top_p=eff_top_p,
-                ),
-                timeout=timeout,
-            )
-        except Exception:
+        raw_tools = [
+            SEARCH_TOOL,
+            IMAGE_SEARCH_TOOL,
+            GIF_SEARCH_TOOL,
+            WEBFETCH_TOOL,
+            IMAGE_GEN_TOOL,
+            WEATHER_TOOL,
+            WIKIPEDIA_TOOL,
+            SEARCH_COMMANDS_TOOL,
+        ]
+        active_tools_fn = getattr(ai_cog, "_active_tools", None)
+        all_tools = active_tools_fn(raw_tools) if callable(active_tools_fn) else None
+
+        async def _complete_with_fallback(payload: list[dict], *, tools_list, mdl: str):
             try:
-                response = await asyncio.wait_for(
+                return await asyncio.wait_for(
+                    ai_cog.primary_complete(
+                        payload,
+                        max_tokens=eff_max_tokens,
+                        tools=tools_list,
+                        model=mdl,
+                        temperature=eff_temp,
+                        top_p=eff_top_p,
+                    ),
+                    timeout=timeout,
+                )
+            except Exception:
+                return await asyncio.wait_for(
                     ai_cog._fallback_complete(
-                        messages_payload,
-                        tools=None,
+                        payload,
+                        tools=tools_list,
                         max_tokens=eff_max_tokens,
                         is_dm=False,
                         temperature=eff_temp,
                         top_p=eff_top_p,
-                        failed_model=target_model,
+                        failed_model=mdl,
                     ),
                     timeout=timeout,
                 )
-            except Exception as exc:
-                log.warning("user_apps ai ask failed: %s", exc)
-                return await self._reply(interaction, "-# ai couldn't respond rn, try again in a sec", ephemeral=True)
 
         try:
-            raw_reply = response.choices[0].message.content or ""
-        except Exception:
-            raw_reply = ""
-        reply_text = _strip_think_tags(raw_reply)
-        # Strip silent memory tags if the model emits any
+            response = await _complete_with_fallback(messages_payload, tools_list=all_tools, mdl=target_model)
+        except Exception as exc:
+            log.warning("user_apps ai ask failed: %s", exc)
+            return await self._reply(interaction, "-# ai couldn't respond rn, try again in a sec", ephemeral=True)
+
+        extract_urls_fn = getattr(ai_cog, "_extract_http_urls", None)
+        allowed_urls: set[str] = (
+            set(extract_urls_fn(clean_prompt)) if callable(extract_urls_fn) else set()
+        )
+        convert_xml_fn = getattr(ai_cog, "_convert_raw_xml_tool_calls", None)
+        run_tool_fn = getattr(ai_cog, "_run_single_tool", None)
+
+        gifs: list[str] = []
+        images: list[str] = []
+        reply_text = ""
+        ran_tools = False
+        max_rounds = 4
+
+        for round_num in range(max_rounds):
+            msg = response.choices[0].message
+            if callable(convert_xml_fn):
+                convert_xml_fn(msg)
+            tool_calls = getattr(msg, "tool_calls", None) or []
+
+            if not tool_calls or not callable(run_tool_fn):
+                reply_text = _strip_think_tags(msg.content or "")
+                break
+
+            ran_tools = True
+            messages_payload.append(
+                {
+                    "role": "assistant",
+                    "content": msg.content or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments,
+                            },
+                        }
+                        for tc in tool_calls
+                    ],
+                }
+            )
+
+            round_allowed = frozenset(allowed_urls)
+            tool_results = await asyncio.gather(
+                *[run_tool_fn(tc, is_dm=False, allowed_urls=round_allowed) for tc in tool_calls],
+                return_exceptions=True,
+            )
+
+            for tc, res in zip(tool_calls, tool_results, strict=True):
+                if isinstance(res, Exception):
+                    content_str, urls = f"tool error: {res}", []
+                else:
+                    content_str, urls = res
+                if tc.function.name in ("web_search", "wikipedia") and content_str and callable(extract_urls_fn):
+                    allowed_urls.update(extract_urls_fn(content_str))
+                messages_payload.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": content_str,
+                    }
+                )
+                if urls:
+                    if tc.function.name in ("image_search", "generate_image"):
+                        images.extend(urls)
+                    else:
+                        gifs.extend(urls)
+
+            only_gif = all(tc.function.name == "gif_search" for tc in tool_calls)
+            if only_gif and gifs:
+                reply_text = _strip_fake_media_text(_strip_think_tags(msg.content or ""))
+                break
+
+            is_last = round_num >= max_rounds - 1
+            if is_last and messages_payload and messages_payload[-1].get("role") == "tool":
+                messages_payload[-1]["content"] += (
+                    "\n\n[Note: This is your final turn. Do not call any more tools or emit tool tags. "
+                    "Provide your direct casual answer to the user based on what you have found or know.]"
+                )
+
+            has_vision_payload = any(isinstance(m.get("content"), list) for m in messages_payload)
+            active_supports_vision = bool(ai_cog._get_model_info(base_model).get("vision", False))
+            follow_model = (
+                vision_pool[0]
+                if (has_vision_payload and not active_supports_vision and vision_pool)
+                else base_model
+            )
+            try:
+                response = await _complete_with_fallback(
+                    messages_payload,
+                    tools_list=None if is_last else all_tools,
+                    mdl=follow_model,
+                )
+            except Exception as exc:
+                log.warning("user_apps tool follow-up failed: %s", exc)
+                if not gifs and not images:
+                    reply_text = "ngl that froze me lol mb"
+                break
+        else:
+            final_msg = response.choices[0].message
+            if callable(convert_xml_fn):
+                convert_xml_fn(final_msg)
+            reply_text = _strip_think_tags(final_msg.content or "")
+
+        reply_text = _strip_xml_tool_markup(reply_text)
+        reply_text = _strip_name_prefix(reply_text)
+        reply_text = _strip_media_urls(reply_text)
         reply_text = re.sub(r"\[REMEMBER:[^\]]+\]", "", reply_text, flags=re.IGNORECASE).strip()
-        if not reply_text:
+
+        # Intercept hallucinated "*sent a gif*" / "[sent a gif]" when no tool ran
+        if not ran_tools and reply_text:
+            fake_gif_match = _FAKE_MEDIA_RE.search(reply_text)
+            search_gif_fn = getattr(ai_cog, "search_gif", None)
+            if fake_gif_match and callable(search_gif_fn):
+                extracted = (fake_gif_match.group(1) or "").strip()
+                extracted = re.sub(r"^(?:a|an|the|happy|random)\s+", "", extracted, flags=re.IGNORECASE).strip()
+                inferred_gif = await search_gif_fn(extracted or clean_prompt or "happy", is_dm=False)
+                if not inferred_gif:
+                    inferred_gif = await search_gif_fn(
+                        random.choice(["happy", "smile", "wave", "dance", "hug"]),  # noqa: S311
+                        is_dm=False,
+                    )
+                reply_text = _strip_fake_media_text(reply_text)
+                if inferred_gif:
+                    gifs.append(inferred_gif)
+                elif not reply_text:
+                    reply_text = "i tried to find a gif for that but couldn't grab one rn lol mb"
+
+        if ran_tools and not reply_text and not gifs and not images:
+            try:
+                rec_payload = list(messages_payload)
+                rec_payload.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Give your final direct reply to the user now in 1-2 casual sentences. Do not use tools."
+                        ),
+                    }
+                )
+                rec_resp = await _complete_with_fallback(rec_payload, tools_list=None, mdl=base_model)
+                raw_rec = _strip_think_tags(rec_resp.choices[0].message.content or "")
+                reply_text = _strip_media_urls(_strip_name_prefix(_strip_xml_tool_markup(raw_rec)))
+            except Exception as exc:
+                log.debug("user_apps recovery completion failed: %s", exc)
+
+        if reply_text in ("<NO_RESPONSE>", "NO_RESPONSE"):
+            reply_text = "..."
+
+        if reply_text:
+            reply_text = _strip_fake_media_text(reply_text)
+
+        # Build attachments & embeds from tool media
+        image_files: list[discord.File] = []
+        resolved_urls: list[str] = []
+        for idx, u in enumerate(images):
+            if u.startswith("data:"):
+                try:
+                    hdr, _, b64data = u.partition(",")
+                    raw_img = base64.b64decode(b64data)
+                    ext = "png"
+                    if raw_img.startswith(b"\xff\xd8\xff") or "jpeg" in hdr or "jpg" in hdr:
+                        ext = "jpg"
+                    elif raw_img.startswith(b"GIF8") or "gif" in hdr:
+                        ext = "gif"
+                    elif raw_img.startswith(b"RIFF") or "webp" in hdr:
+                        ext = "webp"
+                    image_files.append(discord.File(io.BytesIO(raw_img), filename=f"gen_{idx + 1}.{ext}"))
+                except Exception as exc:
+                    log.warning("user_apps data-uri decode error: %s", exc)
+            else:
+                resolved_urls.append(u)
+
+        media_embeds: list[discord.Embed] = []
+        shared_url = "https://github.com/vacuit/neixo"
+        for u in resolved_urls[:4]:
+            e = discord.Embed(url=shared_url)
+            e.set_image(url=u)
+            media_embeds.append(e)
+        for f in image_files[:4]:
+            e = discord.Embed(url=shared_url)
+            e.set_image(url=f"attachment://{f.filename}")
+            media_embeds.append(e)
+
+        primary_text = reply_text[:1990] if reply_text else ""
+        for g in gifs:
+            g_clean = g.strip()
+            if not g_clean:
+                continue
+            g_lower = g_clean.lower().split("?")[0]
+            is_direct = (
+                g_lower.endswith((".gif", ".png", ".jpg", ".jpeg", ".webp"))
+                or "nekos.best" in g_clean
+                or "gifukai" in g_clean
+            )
+            if is_direct and len(media_embeds) < 10:
+                e = discord.Embed()
+                e.set_image(url=g_clean)
+                media_embeds.append(e)
+            else:
+                primary_text = f"{primary_text}\n{g_clean}".strip() if primary_text else g_clean
+
+        if not primary_text and not media_embeds and not image_files:
             return await self._reply(interaction, "-# got an empty reply, try again", ephemeral=True)
 
-        await self._append_slash_ai_history(hist_key, clean_prompt, reply_text)
+        if len(primary_text) > 1990:
+            primary_text = primary_text[:1987] + "..."
 
-        if len(reply_text) > 1990:
-            reply_text = reply_text[:1987] + "..."
-        await self._reply(interaction, reply_text, ephemeral=private)
+        hist_reply = reply_text or ("[sent images]" if images else "[sent a gif]")
+        await self._append_slash_ai_history(hist_key, clean_prompt, hist_reply)
+
+        send_kwargs: dict = {
+            "ephemeral": private,
+            "allowed_mentions": discord.AllowedMentions.none(),
+        }
+        if media_embeds:
+            send_kwargs["embeds"] = media_embeds[:10]
+        if image_files:
+            send_kwargs["files"] = image_files[:4]
+        await self._reply(interaction, primary_text or None, **send_kwargs)
 
     # ── Top-Level Portable Commands ─────────────────────────────
 

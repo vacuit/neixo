@@ -262,7 +262,11 @@ async def test_slash_ai_sfw_isolation_and_memory():
     fake_ai._get_section_cfg = MagicMock(return_value={"max_tokens": 350, "temperature": 0.9, "top_p": 0.95})
     fake_ai._get_vision_pool = MagicMock(return_value=["stepfun-ai/step-5-preview"])
     fake_ai._get_model_info = MagicMock(return_value={"vision": True})
-    fake_ai._base_system_prompt = MagicMock(return_value="base tail")
+    fake_ai._guild_system_prompt = MagicMock(return_value="guild xo persona prompt")
+    fake_ai._active_tools = MagicMock(side_effect=lambda t: t)
+    fake_ai._extract_http_urls = MagicMock(return_value=set())
+    fake_ai._convert_raw_xml_tool_calls = MagicMock()
+    fake_ai._run_single_tool = AsyncMock(return_value=("ok", []))
     fake_ai._dm_system_prompt = MagicMock(side_effect=AssertionError("DM prompt must NEVER be used for slash /ai ask"))
 
     fake_resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="yo whats good"))])
@@ -280,8 +284,11 @@ async def test_slash_ai_sfw_isolation_and_memory():
 
     await cog._run_sfw_ai(inter1, "hello neixo", private=False)
 
-    # Verified SFW config (`is_dm=False`) and zero DM prompt usage
+    # Verified guild SFW persona & config (`is_dm=False`), tools active, zero DM prompt usage
+    fake_ai._guild_system_prompt.assert_called()
     fake_ai._get_section_cfg.assert_called_with(False)
+    fake_ai._active_tools.assert_called()
+    assert fake_ai.primary_complete.call_args.kwargs.get("tools")
     fake_ai._dm_system_prompt.assert_not_called()
     inter1.followup.send.assert_awaited_once()
     assert inter1.followup.send.call_args.kwargs.get("content") == "yo whats good"
@@ -304,6 +311,97 @@ async def test_slash_ai_sfw_isolation_and_memory():
     assert await cog._clear_slash_ai_history("9001:111") is True
     assert await cog._load_slash_ai_history("9001:111") == []
     assert len(await cog._load_slash_ai_history("9001:222")) == 2
+
+
+@pytest.mark.asyncio
+async def test_slash_ai_tool_calls_gif_web_and_imggen():
+    import base64
+
+    from cogs.user_apps import UserApps
+
+    def _base_ai():
+        ai = MagicMock()
+        ai.primary_model = "stepfun-ai/step-5-preview"
+        ai._get_section_cfg = MagicMock(return_value={"max_tokens": 350, "temperature": 0.9, "top_p": 0.95})
+        ai._get_vision_pool = MagicMock(return_value=["stepfun-ai/step-5-preview"])
+        ai._get_model_info = MagicMock(return_value={"vision": True})
+        ai._guild_system_prompt = MagicMock(return_value="guild xo")
+        ai._active_tools = MagicMock(side_effect=lambda t: t)
+        ai._extract_http_urls = MagicMock(return_value=set())
+        ai._convert_raw_xml_tool_calls = MagicMock()
+        return ai
+
+    # 1. gif_search fast-path (single LLM call, GIF embedded directly)
+    ai1 = _base_ai()
+    gif_tc = SimpleNamespace(id="tc_gif", function=SimpleNamespace(name="gif_search", arguments='{"query":"hug"}'))
+    ai1.primary_complete = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="here u go", tool_calls=[gif_tc]))]
+        )
+    )
+    ai1._run_single_tool = AsyncMock(return_value=("found gif", ["https://nekos.best/api/v2/hug/123.gif"]))
+    cog1 = UserApps(MagicMock(get_cog=MagicMock(return_value=ai1)))
+    inter1 = _make_interaction(user_id=301, guild_id=None, cmd_name="ai ask")
+    inter1.channel_id = 7001
+    inter1.followup = MagicMock(send=AsyncMock())
+    inter1.response.is_done = MagicMock(return_value=True)
+
+    await cog1._run_sfw_ai(inter1, "send a hug gif")
+    assert ai1.primary_complete.await_count == 1
+    ai1._run_single_tool.assert_awaited_once_with(gif_tc, is_dm=False, allowed_urls=frozenset())
+    embeds1 = inter1.followup.send.call_args.kwargs.get("embeds")
+    assert embeds1 and embeds1[0].image.url == "https://nekos.best/api/v2/hug/123.gif"
+
+    # 2. web_search + follow-up text round
+    ai2 = _base_ai()
+    web_tc = SimpleNamespace(
+        id="tc_web",
+        function=SimpleNamespace(name="web_search", arguments='{"query":"python 3.14"}'),
+    )
+    ai2.primary_complete = AsyncMock(
+        side_effect=[
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[web_tc]))]),
+            SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="python 3.14 is out", tool_calls=None))]
+            ),
+        ]
+    )
+    ai2._run_single_tool = AsyncMock(return_value=("Python 3.14 released", []))
+    cog2 = UserApps(MagicMock(get_cog=MagicMock(return_value=ai2)))
+    inter2 = _make_interaction(user_id=302, guild_id=None, cmd_name="ai ask")
+    inter2.channel_id = 7002
+    inter2.followup = MagicMock(send=AsyncMock())
+    inter2.response.is_done = MagicMock(return_value=True)
+
+    await cog2._run_sfw_ai(inter2, "is python 3.14 out?")
+    assert ai2.primary_complete.await_count == 2
+    assert inter2.followup.send.call_args.kwargs.get("content") == "python 3.14 is out"
+
+    # 3. generate_image data-URI attaches discord.File
+    ai3 = _base_ai()
+    img_tc = SimpleNamespace(
+        id="tc_img",
+        function=SimpleNamespace(name="generate_image", arguments='{"prompt":"cat"}'),
+    )
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(buf, format="PNG")
+    data_uri = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+    ai3.primary_complete = AsyncMock(
+        side_effect=[
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[img_tc]))]),
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="drawn", tool_calls=None))]),
+        ]
+    )
+    ai3._run_single_tool = AsyncMock(return_value=("generated", [data_uri]))
+    cog3 = UserApps(MagicMock(get_cog=MagicMock(return_value=ai3)))
+    inter3 = _make_interaction(user_id=303, guild_id=None, cmd_name="ai ask")
+    inter3.channel_id = 7003
+    inter3.followup = MagicMock(send=AsyncMock())
+    inter3.response.is_done = MagicMock(return_value=True)
+
+    await cog3._run_sfw_ai(inter3, "draw a cat")
+    files3 = inter3.followup.send.call_args.kwargs.get("files")
+    assert files3 and files3[0].filename == "gen_1.png"
 
 
 # ── 6. Speech Bubble GIF Generation ─────────────────────────────

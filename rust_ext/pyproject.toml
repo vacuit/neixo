@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "neixo_fast"
+version = "0.1.0"
+requires-python = ">=3.12"
+description = "Optional Rust acceleration module for neixo (mmap word index and gradient kernels)"
+
+[tool.maturin]
+module-name = "neixo_fast"
+features = ["pyo3/extension-module"]

@@ -8,17 +8,133 @@ duplicated Python sets and prefix lists).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ctypes
 import logging
 import os
 import string
+import sys
 import threading
 import weakref
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
+
+try:
+    import neixo_fast as _neixo_fast
+except ImportError:
+    _neixo_fast = None
 
 log = logging.getLogger(__name__)
 
 DEFAULT_WORDS_PATH = str(Path(__file__).resolve().parent / "assets" / "words_en.txt")
+_DEFAULT_BOMB_PARAMS = (60, 3)
+
+
+def _malloc_trim() -> None:
+    if sys.platform != "linux":
+        return
+    with contextlib.suppress(Exception):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
+class _MmapWordIndex:
+    """Adapter around ``neixo_fast.MmapWordIndex`` matching the ``WordIndex`` API."""
+
+    __slots__ = ("path", "_inner", "_bomb_buckets", "_bomb_lock")
+
+    def __init__(self, path: str, inner: Any) -> None:
+        self.path = path
+        self._inner = inner
+        self._bomb_buckets: dict[str, Any] | None = None
+        self._bomb_lock = threading.Lock()
+
+    def __len__(self) -> int:
+        return len(self._inner)
+
+    def __bool__(self) -> bool:
+        return bool(self._inner)
+
+    def contains(self, word: str) -> bool:
+        return self._inner.contains(word)
+
+    def __contains__(self, word: object) -> bool:
+        return word in self._inner
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._inner)
+
+    def prefix_count(self, prefix: str, *, min_len: int = 3) -> int:
+        return self._inner.prefix_count(prefix, min_len=min_len)
+
+    def count_prefix_available(
+        self,
+        prefix: str,
+        *,
+        min_len: int = 3,
+        exclude: set[str] | frozenset[str] = frozenset(),
+        limit: int | None = None,
+    ) -> int:
+        return self._inner.count_prefix_available(
+            prefix,
+            min_len=min_len,
+            exclude=exclude,
+            limit=limit,
+        )
+
+    def words_with_prefix(
+        self,
+        prefix: str,
+        *,
+        min_len: int = 3,
+        limit: int | None = None,
+    ) -> list[str]:
+        return self._inner.words_with_prefix(prefix, min_len=min_len, limit=limit)
+
+    def viable_single_prefixes(
+        self,
+        *,
+        min_words: int = 50,
+        min_len: int = 3,
+        uppercase: bool = False,
+    ) -> list[str]:
+        return self._inner.viable_single_prefixes(
+            min_words=min_words,
+            min_len=min_len,
+            uppercase=uppercase,
+        )
+
+    def get_bomb_buckets(
+        self,
+        *,
+        max_per_frag: int = 60,
+        min_word_len: int = 3,
+    ) -> dict[str, Any]:
+        if (max_per_frag, min_word_len) == _DEFAULT_BOMB_PARAMS:
+            with self._bomb_lock:
+                if self._bomb_buckets is None:
+                    self._bomb_buckets = self._inner.get_bomb_buckets(
+                        max_per_frag=max_per_frag,
+                        min_word_len=min_word_len,
+                    )
+                return self._bomb_buckets
+        return self._inner.get_bomb_buckets(
+            max_per_frag=max_per_frag,
+            min_word_len=min_word_len,
+        )
+
+    async def aget_bomb_buckets(
+        self,
+        *,
+        max_per_frag: int = 60,
+        min_word_len: int = 3,
+    ) -> dict[str, Any]:
+        if (max_per_frag, min_word_len) == _DEFAULT_BOMB_PARAMS and self._bomb_buckets is not None:
+            return self._bomb_buckets
+        return await asyncio.to_thread(
+            self.get_bomb_buckets,
+            max_per_frag=max_per_frag,
+            min_word_len=min_word_len,
+        )
 
 
 class WordIndex:
@@ -220,9 +336,54 @@ def _resolve_words_path(path: str | os.PathLike[str] | None) -> str:
     return str(p.resolve())
 
 
-def load_word_index_sync(path: str | os.PathLike[str] | None = None) -> WordIndex:
-    """Synchronously read and pack a wordlist file into a WordIndex."""
+def _try_load_mmap_index(resolved: str) -> _MmapWordIndex | None:
+    if _neixo_fast is None:
+        return None
+    txt_path = Path(resolved)
+    if not txt_path.exists():
+        return None
+    idx_path = txt_path.with_suffix(".idx")
+    need_build = True
+    try:
+        idx_st = idx_path.stat()
+        txt_st = txt_path.stat()
+        need_build = idx_st.st_mtime_ns < txt_st.st_mtime_ns
+    except FileNotFoundError:
+        need_build = True
+    except OSError as exc:
+        log.warning("word_index: stat failed for %s (%s); using Python fallback", idx_path, exc)
+        return None
+
+    if not need_build:
+        try:
+            inner = _neixo_fast.MmapWordIndex(str(idx_path))
+            log.info("word_index: mmapped %d words from %s", len(inner), idx_path)
+            return _MmapWordIndex(resolved, inner)
+        except (OSError, ValueError, RuntimeError) as exc:
+            log.warning("word_index: rebuilding invalid %s (%s)", idx_path, exc)
+
+    try:
+        stats = _neixo_fast.build_word_index_file(resolved, str(idx_path))
+        inner = _neixo_fast.MmapWordIndex(str(idx_path))
+        log.info(
+            "word_index: built and mmapped %d words (%d bytes) -> %s",
+            stats["words"],
+            stats["bytes"],
+            idx_path,
+        )
+        return _MmapWordIndex(resolved, inner)
+    except (OSError, ValueError, RuntimeError) as exc:
+        log.warning("word_index: mmap index build failed for %s (%s); using Python fallback", resolved, exc)
+        return None
+
+
+def load_word_index_sync(path: str | os.PathLike[str] | None = None) -> WordIndex | _MmapWordIndex:
+    """Synchronously load a wordlist via Rust mmap index when available, else Python."""
     resolved = _resolve_words_path(path)
+    mmapped = _try_load_mmap_index(resolved)
+    if mmapped is not None:
+        return mmapped
+
     short_words: set[str] = set()
     buckets_raw: dict[str, set[str]] = {}
 
@@ -253,6 +414,9 @@ def load_word_index_sync(path: str | os.PathLike[str] | None = None) -> WordInde
             prefix1_counts[p1] = prefix1_counts.get(p1, 0) + playable
         buckets[p2] = ("\n" + "\n".join(suffixes) + "\n").encode("utf-8")
 
+    del buckets_raw
+    _malloc_trim()
+
     log.info(
         "word_index: loaded %d words (%d 2-char buckets) from %s",
         count,
@@ -262,7 +426,7 @@ def load_word_index_sync(path: str | os.PathLike[str] | None = None) -> WordInde
     return WordIndex(resolved, frozenset(short_words), buckets, prefix1_counts, count)
 
 
-_index_cache: dict[str, WordIndex] = {}
+_index_cache: dict[str, WordIndex | _MmapWordIndex] = {}
 _index_cache_lock = threading.Lock()
 _loop_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
@@ -280,7 +444,7 @@ async def get_word_index(
     path: str | os.PathLike[str] | None = None,
     *,
     with_bomb_buckets: bool = False,
-) -> WordIndex:
+) -> WordIndex | _MmapWordIndex:
     """Return the shared WordIndex singleton for ``path``, loading once off-loop."""
     resolved = _resolve_words_path(path)
     with _index_cache_lock:

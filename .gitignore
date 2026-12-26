@@ -36,6 +36,10 @@ Thumbs.db
 dist/
 build/
 target/
+rust_ext/target/
+*.so
+*.idx
+assets/words_en.idx
 .mypy_cache/
 .pytest_cache/
 .audit/

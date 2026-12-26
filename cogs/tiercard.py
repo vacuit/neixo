@@ -15,6 +15,11 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from utils import help_meta, safe_fetch_bytes
 
+try:
+    import neixo_fast as _neixo_fast
+except ImportError:
+    _neixo_fast = None
+
 MAX_INPUT_PIXELS = 16_000_000
 MAX_TEXT_LEN = 48
 
@@ -127,6 +132,10 @@ def _build_diagonal_gradient(
     """Pure-Pillow diagonal gamma=2.2 three-stop RGB gradient."""
     if width <= 0 or height <= 0:
         return Image.new("RGB", (max(1, width), max(1, height)), c_top)
+
+    if _neixo_fast is not None:
+        buf = _neixo_fast.build_diagonal_gradient(width, height, c_top, c_mid, c_bot)
+        return Image.frombytes("RGB", (width, height), buf)
 
     lut_size = 1024
     lut: list[bytes] = []

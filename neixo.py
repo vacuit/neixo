@@ -1,17 +1,20 @@
 import asyncio
 import contextlib
+import ctypes
 import hashlib
 import json
 import logging
 import os
 import random
 import re
+import sys
 import time
+from typing import TYPE_CHECKING
 
 import aiohttp
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -24,12 +27,21 @@ if _missing:
         'Create a .env file (see .env.example or README.md).'
     )
 
-import wavelink
-from nodelink_compat import apply_nodelink_compat
-
-apply_nodelink_compat()
+if TYPE_CHECKING:
+    import wavelink
 
 log = logging.getLogger(__name__)
+
+
+def trim_process_memory() -> bool:
+    """Ask glibc to release unused heap arenas back to the OS (Linux only)."""
+    if sys.platform != "linux":
+        return False
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        return bool(libc.malloc_trim(0))
+    except Exception:
+        return False
 
 from utils import (
     load_json, save_json, get_config, get_ignore_list, get_dm_whitelist,
@@ -63,7 +75,25 @@ _REACTION_TRIGGERS = (
 
 class Neixo(commands.Bot):
     def __init__(self) -> None:
-        intents = discord.Intents.all()
+        intents = discord.Intents.default()
+        # Privileged intents (all verified in active use)
+        intents.members = True
+        intents.presences = True
+        intents.message_content = True
+        # Drop default intents verified unused across cogs/, dashboard/, and neixo.py
+        intents.guild_typing = False
+        intents.dm_typing = False
+        intents.dm_reactions = False
+        intents.invites = False
+        intents.moderation = False
+        intents.webhooks = False
+        intents.integrations = False
+        intents.expressions = False
+        intents.guild_scheduled_events = False
+        intents.auto_moderation_configuration = False
+        intents.auto_moderation_execution = False
+        intents.guild_polls = False
+        intents.dm_polls = False
         discord.utils.setup_logging(level=logging.INFO)
 
         async def get_prefix(bot, message):
@@ -360,6 +390,11 @@ class Neixo(commands.Bot):
     async def setup_hook(self) -> None:
         # ── Lavalink / NodeLink ────────────────────────────────
         if is_music_enabled():
+            import wavelink
+
+            from nodelink_compat import apply_nodelink_compat
+
+            apply_nodelink_compat()
             lavalink_uri  = os.getenv("LAVALINK_URI",  "http://localhost:2333")
             lavalink_pass = os.getenv("LAVALINK_PASS", "youshallnotpass")
             nodes = [
@@ -484,6 +519,8 @@ class Neixo(commands.Bot):
         except Exception:
             logging.exception("failed to start dashboard")
 
+        trim_process_memory()
+
     @staticmethod
     def _on_dashboard_done(task: asyncio.Task) -> None:
         if task.cancelled():
@@ -495,7 +532,13 @@ class Neixo(commands.Bot):
         if exc is not None:
             log.error("Dashboard task exited unexpectedly", exc_info=exc)
 
+    @tasks.loop(minutes=30)
+    async def _memory_trim_task(self) -> None:
+        await asyncio.to_thread(trim_process_memory)
+
     async def close(self) -> None:
+        if self._memory_trim_task.is_running():
+            self._memory_trim_task.cancel()
         server = getattr(self, "_dashboard_server", None)
         if server is not None:
             server.should_exit = True
@@ -539,7 +582,10 @@ class Neixo(commands.Bot):
         except Exception:
             logging.exception("failed to apply global disabled commands on startup")
 
-    async def on_wavelink_node_ready(self, payload: wavelink.NodeReadyEventPayload) -> None:
+        if not self._memory_trim_task.is_running():
+            self._memory_trim_task.start()
+
+    async def on_wavelink_node_ready(self, payload: "wavelink.NodeReadyEventPayload") -> None:
         logging.info(f"Wavelink node connected: {payload.node!r} | Resumed: {payload.resumed}")
 
     async def on_message(self, message: discord.Message) -> None:
@@ -751,6 +797,7 @@ async def reload_all(ctx):
         except Exception as e:
             results.append(f"✗ `{ext}` — {e}")
     await bot._build_cmd_category_index()
+    trim_process_memory()
     await ctx.send("-# " + "\n-# ".join(results))
 
 
@@ -1097,6 +1144,7 @@ async def load_cogs(*, include_music: bool = False) -> None:
                 except Exception as e:
                     logging.error(f"Failed to load {ext}: {e}")
     await bot._build_cmd_category_index()
+    trim_process_memory()
 
 
 async def main() -> None:

@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import resource
+import sys
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -32,10 +33,12 @@ def _safe_artwork_url(raw: object) -> str | None:
 def lavalink_nodes() -> list[dict]:
     """Best-effort snapshot of wavelink nodes; never raises."""
     try:
-        import wavelink
+        wavelink_mod = sys.modules.get("wavelink")
+        if wavelink_mod is None:
+            return []
 
         out = []
-        for node in dict(getattr(wavelink.Pool, "nodes", {})).values():
+        for node in dict(getattr(wavelink_mod.Pool, "nodes", {})).values():
             available = bool(
                 getattr(node, "_available", False)
                 or getattr(node, "status", False)

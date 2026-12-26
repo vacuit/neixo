@@ -1,3 +1,5 @@
+import builtins
+import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import neixo
@@ -18,15 +20,29 @@ def test_is_music_enabled_flag(monkeypatch):
 
 async def test_setup_hook_skips_wavelink_when_music_disabled(monkeypatch):
     monkeypatch.setenv("MUSIC_ENABLED", "0")
-    connect_mock = AsyncMock()
-    monkeypatch.setattr(neixo.wavelink.Pool, "connect", connect_mock)
+    monkeypatch.delitem(sys.modules, "wavelink", raising=False)
+    monkeypatch.delitem(sys.modules, "nodelink_compat", raising=False)
+
+    real_import = builtins.__import__
+    blocked_imports = []
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name in ("wavelink", "nodelink_compat") or name.startswith(("wavelink.", "nodelink_compat.")):
+            blocked_imports.append(name)
+            raise AssertionError(f"unexpected music import while MUSIC_ENABLED=0: {name}")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
 
     dummy = neixo.bot
     monkeypatch.setattr(dummy, "_build_cmd_category_index", AsyncMock())
     monkeypatch.setattr(dummy, "add_check", MagicMock())
 
     await neixo.Neixo.setup_hook(dummy)
-    connect_mock.assert_not_awaited()
+    assert blocked_imports == []
+    assert "wavelink" not in sys.modules
+    assert "nodelink_compat" not in sys.modules
+    assert not hasattr(neixo, "wavelink")
 
 
 async def test_load_cogs_skips_music_cogs_when_disabled(monkeypatch):

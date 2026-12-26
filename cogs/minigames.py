@@ -1315,7 +1315,7 @@ class MiniGames(commands.Cog):
             except Exception:
                 pass
         channel = self.bot.get_channel(channel_id)
-        frag = pick_bomb_fragment(self.buckets, used_words=set(), bombs_played=0)
+        frag = await asyncio.to_thread(pick_bomb_fragment, self.buckets, used_words=set(), bombs_played=0)
         g = {
             "order": list(player_ids),
             "idx": 0,
@@ -1382,7 +1382,7 @@ class MiniGames(commands.Cog):
         g["round"] += 1
         g["fuse"] = max(10.0, g["fuse"] - 2.0)
         g["gen"] += 1
-        g["fragment"] = pick_bomb_fragment(self.buckets, g["used"], g["round"])
+        g["fragment"] = await asyncio.to_thread(pick_bomb_fragment, self.buckets, g["used"], g["round"])
         await self._announce_turn(channel_id)
         self._arm_timer(channel_id, g["gen"])
 
@@ -1445,7 +1445,7 @@ class MiniGames(commands.Cog):
         if was_current_turn or g["order"][g["idx"]] not in g["alive"]:
             g["idx"] = self._next_alive_idx(g, g["idx"])
             g["round"] += 1
-            g["fragment"] = pick_bomb_fragment(self.buckets, g["used"], g["round"])
+            g["fragment"] = await asyncio.to_thread(pick_bomb_fragment, self.buckets, g["used"], g["round"])
         await self._announce_turn(channel_id, eliminated=uid, note=reason)
         self._arm_timer(channel_id, g["gen"])
 

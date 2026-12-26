@@ -11,7 +11,6 @@ dependencies = [
     "discord.py[speed]>=2.7.1",
     "wavelink>=3.5.2",
     "python-dotenv",
-    "openai",
     "ddgs>=9.0.0",
     "aiohttp",
     "Pillow",

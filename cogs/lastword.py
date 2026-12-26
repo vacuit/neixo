@@ -19,6 +19,11 @@ from PIL import Image, ImageDraw
 from discord import ui
 from utils import CREATOR_ID, DATA_DIR, get_embed_color, help_meta, is_creator, load_json, save_json
 from word_index import get_word_index
+
+try:
+    import neixo_fast as _neixo_fast
+except ImportError:
+    _neixo_fast = None
 from v2ui import (
     OwnedLayoutView,
     action_button,
@@ -94,6 +99,9 @@ BRONZE_STOPS = [
 
 
 def _create_metallic_gradient(w: int, h: int, stops: list[tuple[float, tuple[int, int, int]]]) -> Image.Image:
+    if _neixo_fast is not None and w > 0 and h > 0:
+        raw = _neixo_fast.create_metallic_gradient(w, h, stops)
+        return Image.frombytes("RGBA", (w, h), raw)
     grad = Image.new("RGBA", (w, h))
     pixels = grad.load()
     for y in range(h):

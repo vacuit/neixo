@@ -26,7 +26,7 @@ try:
 except ImportError:
     from duckduckgo_search import DDGS
 from discord.ext import commands
-from openai import AsyncOpenAI
+from llm_http import AsyncOpenAI
 
 import ai_runtime
 from utils import (

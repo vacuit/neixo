@@ -3,6 +3,7 @@ import math
 import os
 import random
 import re
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -12,7 +13,6 @@ from pathlib import Path
 
 import aiohttp
 import discord
-import wavelink
 from discord.ext import commands
 
 from utils import (
@@ -232,7 +232,8 @@ class MiscCog(commands.Cog, name="Misc"):
 
         # lavalink: state · ping · RAM (when connected)
         try:
-            nodes = list(wavelink.Pool.nodes.values())
+            wavelink_mod = sys.modules.get("wavelink")
+            nodes = list(wavelink_mod.Pool.nodes.values()) if wavelink_mod is not None else []
         except Exception:
             nodes = []
         if nodes:
